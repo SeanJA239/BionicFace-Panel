@@ -10,6 +10,8 @@
 
 BOARD_ADDRESSES = [0x40, 0x41]
 UDP_PORT = 6000
+# Pi releases all servos (PWM off) after this long without a valid frame.
+WATCHDOG_TIMEOUT_S = 0.5
 
 MOTOR_NAMES = {
     0: "eyebrow_right_inner",

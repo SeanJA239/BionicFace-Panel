@@ -2,7 +2,6 @@ import json
 import socket
 import time
 
-
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 angles = [90.0] * 32
 angles[14] = 100.0

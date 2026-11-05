@@ -60,6 +60,7 @@
 - 监听 UDP 端口
 - 解析包含 `angles` 数组的 JSON
 - 直接将角度写入 PCA9685
+- 看门狗：超过 `WATCHDOG_TIMEOUT_S`（默认 0.5 秒）未收到合法帧时关闭所有 PWM 输出，退出时同样释放
 
 树莓派不负责：
 
@@ -130,6 +131,7 @@ Rust -> UDP JSON -> Raspberry Pi
 - `MOTOR_MAP`
 - `MOTOR_LIMITS`
 - `MOTOR_OFFSET`
+- `WATCHDOG_TIMEOUT_S`
 
 ### 配置导出流程
 
@@ -196,6 +198,17 @@ applied = clamp(logical + offset, minApplied, maxApplied)
   - 前端控制台 UI
 - [docs/setup_guide_zh.md](docs/setup_guide_zh.md)
   - 环境配置与部署文档
+
+## 开发检查
+
+提交前需全部通过：
+
+```bash
+npm run lint                                   # Biome（TS）
+cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+python3 -m venv .venv && .venv/bin/pip install --group dev   # 首次
+.venv/bin/ruff check raspi scripts && .venv/bin/ruff format --check raspi scripts && .venv/bin/pytest
+```
 
 ## 当前建议工作流
 

@@ -1,16 +1,16 @@
 from __future__ import annotations
 
 import importlib.util
-import json
 import logging
 import os
 import signal
 import socket
+import time
 from pathlib import Path
 from typing import Any
 
 from adafruit_servokit import ServoKit
-
+from protocol import Watchdog, parse_angles
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 LOGGER = logging.getLogger("udp-servo-executor")
@@ -18,6 +18,7 @@ LOGGER = logging.getLogger("udp-servo-executor")
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().with_name("config.py")
 DEFAULT_BOARD_ADDRESSES = [0x40, 0x41]
 DEFAULT_UDP_PORT = 6000
+DEFAULT_WATCHDOG_TIMEOUT_S = 0.5
 
 
 def load_module(path: Path):
@@ -46,10 +47,18 @@ def build_kits(module) -> dict[int, ServoKit]:
     return kits
 
 
-def apply_angles(kits: dict[int, ServoKit], motor_map: dict[int, tuple[int, int]], angles: list[float]) -> None:
+def apply_angles(
+    kits: dict[int, ServoKit], motor_map: dict[int, tuple[int, int]], angles: list[float]
+) -> None:
     for motor_id, angle in enumerate(angles):
         board, channel = motor_map[motor_id]
         kits[board].servo[channel].angle = angle
+
+
+def release_all(kits: dict[int, ServoKit], motor_map: dict[int, tuple[int, int]]) -> None:
+    """Stop PWM output so servos go limp instead of holding a stale pose."""
+    for board, channel in motor_map.values():
+        kits[board].servo[channel].angle = None
 
 
 def main() -> None:
@@ -58,11 +67,12 @@ def main() -> None:
     kits = build_kits(module)
     motor_map = module.MOTOR_MAP
     udp_port = int(getattr(module, "UDP_PORT", DEFAULT_UDP_PORT))
+    watchdog = Watchdog(float(getattr(module, "WATCHDOG_TIMEOUT_S", DEFAULT_WATCHDOG_TIMEOUT_S)))
 
     server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     server.bind(("0.0.0.0", udp_port))
-    server.settimeout(0.2)
-    LOGGER.info("UDP executor listening on 0.0.0.0:%s", udp_port)
+    server.settimeout(0.05)
+    LOGGER.info("UDP executor listening on 0.0.0.0:%s (watchdog %.2fs)", udp_port, watchdog.timeout)
 
     stop = False
 
@@ -74,22 +84,28 @@ def main() -> None:
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
 
-    while not stop:
-        try:
-            packet, _addr = server.recvfrom(65535)
-        except socket.timeout:
-            continue
+    try:
+        while not stop:
+            try:
+                packet, _addr = server.recvfrom(65535)
+            except socket.timeout:
+                packet = None
 
-        try:
-            payload = json.loads(packet.decode("utf-8"))
-            angles = payload["angles"]
-            if len(angles) != 32:
-                continue
-            apply_angles(kits, motor_map, angles)
-        except Exception as exc:  # noqa: BLE001
-            LOGGER.warning("Skipping invalid packet: %s", exc)
+            now = time.monotonic()
+            if packet is not None:
+                try:
+                    apply_angles(kits, motor_map, parse_angles(packet))
+                except ValueError as exc:
+                    LOGGER.warning("Skipping invalid packet: %s", exc)
+                else:
+                    watchdog.feed(now)
 
-    server.close()
+            if watchdog.check(now):
+                LOGGER.warning("No valid frame for %.2fs, releasing all servos", watchdog.timeout)
+                release_all(kits, motor_map)
+    finally:
+        release_all(kits, motor_map)
+        server.close()
 
 
 if __name__ == "__main__":

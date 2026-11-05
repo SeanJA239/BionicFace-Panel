@@ -2,7 +2,6 @@ import json
 import socket
 import time
 
-
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 payload = {
     "frameId": 1,

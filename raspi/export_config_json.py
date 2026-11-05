@@ -4,10 +4,10 @@ import importlib.util
 import json
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "raspi" / "config.py"
 OUTPUT_PATH = ROOT / "src-tauri" / "config" / "motor_config.json"
+
 
 def load_module(path: Path):
     spec = importlib.util.spec_from_file_location("raspi_config", path)

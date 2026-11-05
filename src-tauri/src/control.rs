@@ -1,14 +1,14 @@
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::net::{SocketAddr, UdpSocket};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 const MOTOR_COUNT: usize = 32;
@@ -39,8 +39,7 @@ impl MotorChannel {
         if !self.enabled {
             return self.neutral_applied;
         }
-        let logical = logical.clamp(self.min_logical, self.max_logical);
-        (logical + self.offset).clamp(self.min_applied, self.max_applied)
+        (self.normalized_logical(logical) + self.offset).clamp(self.min_applied, self.max_applied)
     }
 
     fn normalized_logical(&self, logical: f32) -> f32 {
@@ -52,22 +51,13 @@ impl MotorChannel {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConfigFile {
-    transport: TransportConfig,
     channels: Vec<MotorChannel>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TransportConfig {
-    host: String,
-    port: u16,
-    board_addresses: Vec<u16>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeState {
     pub endpoint: Option<String>,
@@ -78,17 +68,17 @@ pub struct RuntimeState {
     pub current_applied: Vec<f32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UdpControlFrame {
     pub frame_id: u64,
     pub timestamp_ns: u128,
     pub timestamp_rfc3339: String,
-    pub source: String,
+    pub source: &'static str,
     pub angles: Vec<f32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransportStatus {
     pub connected: bool,
@@ -96,86 +86,64 @@ pub struct TransportStatus {
     pub heartbeat_hz: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MotorTargetUpdate {
-    pub motor_id: usize,
-    pub logical_value: f32,
-}
-
 struct FrameLogger {
-    jsonl: Mutex<BufWriter<std::fs::File>>,
-    csv: Mutex<csv::Writer<std::fs::File>>,
+    jsonl: BufWriter<File>,
+    csv: csv::Writer<File>,
 }
 
 impl FrameLogger {
-    async fn new(dir: &Path) -> Result<Self> {
-        tokio::fs::create_dir_all(dir).await?;
+    fn new(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("failed to create log dir {}", dir.display()))?;
 
-        let jsonl_path = dir.join("udp_frames.jsonl");
-        let csv_path = dir.join("udp_frames.csv");
+        let open = |name: &str| {
+            let path = dir.join(name);
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .with_context(|| format!("failed to open log {}", path.display()))
+        };
+        let jsonl = open("udp_frames.jsonl")?;
+        let csv_file = open("udp_frames.csv")?;
+        let csv_is_empty = csv_file.metadata()?.len() == 0;
 
-        let jsonl_file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(jsonl_path)?;
-        let csv_file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(csv_path)?;
-
-        let mut csv_writer = csv::WriterBuilder::new()
+        let mut csv = csv::WriterBuilder::new()
             .has_headers(false)
             .from_writer(csv_file);
-        write_csv_header_if_empty(dir.join("udp_frames.csv"), &mut csv_writer)?;
+        if csv_is_empty {
+            let mut header = vec![
+                "frame_id".to_string(),
+                "timestamp_ns".to_string(),
+                "timestamp_rfc3339".to_string(),
+                "source".to_string(),
+            ];
+            header.extend((0..MOTOR_COUNT).map(|index| format!("motor_{index:02}")));
+            csv.write_record(header)?;
+            csv.flush()?;
+        }
 
         Ok(Self {
-            jsonl: Mutex::new(BufWriter::new(jsonl_file)),
-            csv: Mutex::new(csv_writer),
+            jsonl: BufWriter::new(jsonl),
+            csv,
         })
     }
 
-    async fn append(&self, frame: &UdpControlFrame) -> Result<()> {
-        let encoded = serde_json::to_vec(frame)?;
-        {
-            let mut writer = self.jsonl.lock().await;
-            writer.write_all(&encoded)?;
-            writer.write_all(b"\n")?;
-            writer.flush()?;
-        }
+    fn append(&mut self, frame: &UdpControlFrame, encoded: &[u8]) -> Result<()> {
+        self.jsonl.write_all(encoded)?;
+        self.jsonl.write_all(b"\n")?;
+        self.jsonl.flush()?;
 
-        {
-            let mut csv_writer = self.csv.lock().await;
-            let mut row = Vec::with_capacity(4 + frame.angles.len());
-            row.push(frame.frame_id.to_string());
-            row.push(frame.timestamp_ns.to_string());
-            row.push(frame.timestamp_rfc3339.clone());
-            row.push(frame.source.clone());
-            row.extend(frame.angles.iter().map(|value| format!("{value:.4}")));
-            csv_writer.write_record(row)?;
-            csv_writer.flush()?;
-        }
-
+        let mut row = Vec::with_capacity(4 + frame.angles.len());
+        row.push(frame.frame_id.to_string());
+        row.push(frame.timestamp_ns.to_string());
+        row.push(frame.timestamp_rfc3339.clone());
+        row.push(frame.source.to_string());
+        row.extend(frame.angles.iter().map(|value| format!("{value:.4}")));
+        self.csv.write_record(row)?;
+        self.csv.flush()?;
         Ok(())
     }
-}
-
-fn write_csv_header_if_empty(path: PathBuf, writer: &mut csv::Writer<std::fs::File>) -> Result<()> {
-    let should_write = std::fs::metadata(&path)
-        .map(|meta| meta.len() == 0)
-        .unwrap_or(true);
-    if should_write {
-        let mut header = vec![
-            "frame_id".to_string(),
-            "timestamp_ns".to_string(),
-            "timestamp_rfc3339".to_string(),
-            "source".to_string(),
-        ];
-        header.extend((0..MOTOR_COUNT).map(|index| format!("motor_{index:02}")));
-        writer.write_record(header)?;
-        writer.flush()?;
-    }
-    Ok(())
 }
 
 struct InnerState {
@@ -188,194 +156,155 @@ struct InnerState {
     last_frame: Option<UdpControlFrame>,
 }
 
+impl InnerState {
+    fn new(channels: Vec<MotorChannel>) -> Self {
+        let neutral_applied: Vec<f32> = channels.iter().map(|c| c.neutral_applied).collect();
+        Self {
+            frame_seq: 0,
+            target_logical: channels.iter().map(|c| c.neutral_logical).collect(),
+            target_applied: neutral_applied.clone(),
+            current_applied: neutral_applied,
+            channels,
+            endpoint: None,
+            last_frame: None,
+        }
+    }
+
+    fn set_target(&mut self, motor_id: usize, logical: f32) -> Result<()> {
+        let channel = self
+            .channels
+            .get(motor_id)
+            .ok_or_else(|| anyhow!("motor_id {motor_id} out of range"))?;
+        self.target_logical[motor_id] = channel.normalized_logical(logical);
+        self.target_applied[motor_id] = channel.logical_to_applied(logical);
+        Ok(())
+    }
+
+    /// Advances interpolation by one heartbeat and returns the frame to send.
+    /// Interpolation is paused while disconnected so motion resumes from the
+    /// last position actually sent.
+    fn tick(&mut self, now: SystemTime) -> Result<Option<(SocketAddr, UdpControlFrame)>> {
+        let Some(endpoint) = self.endpoint else {
+            return Ok(None);
+        };
+        for (current, target) in self.current_applied.iter_mut().zip(&self.target_applied) {
+            *current = step_towards(*current, *target);
+        }
+        self.frame_seq += 1;
+        let frame = build_frame(
+            self.frame_seq,
+            "udp-heartbeat",
+            self.current_applied.clone(),
+            now,
+        )?;
+        self.last_frame = Some(frame.clone());
+        Ok(Some((endpoint, frame)))
+    }
+
+    fn runtime_state(&self) -> RuntimeState {
+        RuntimeState {
+            endpoint: self.endpoint.map(|value| value.to_string()),
+            heartbeat_hz: HEARTBEAT_HZ,
+            disabled_motor_ids: self
+                .channels
+                .iter()
+                .filter(|channel| !channel.enabled)
+                .map(|channel| channel.id)
+                .collect(),
+            target_logical: self.target_logical.clone(),
+            target_applied: self.target_applied.clone(),
+            current_applied: self.current_applied.clone(),
+        }
+    }
+
+    fn transport_status(&self) -> TransportStatus {
+        TransportStatus {
+            connected: self.endpoint.is_some(),
+            endpoint: self.endpoint.map(|value| value.to_string()),
+            heartbeat_hz: HEARTBEAT_HZ,
+        }
+    }
+}
+
 pub struct ControlService {
-    logger: Arc<FrameLogger>,
     state: Arc<Mutex<InnerState>>,
 }
 
 impl ControlService {
-    pub async fn new(log_dir: PathBuf, app_dir: PathBuf) -> Result<Self> {
-        let logger = Arc::new(FrameLogger::new(&log_dir).await?);
-        let config = load_config(&app_dir)?;
-        let channels = normalize_channels(config.channels)?;
+    pub fn new(log_dir: &Path, app_dir: &Path) -> Result<Self> {
+        let logger = FrameLogger::new(log_dir)?;
+        let channels = normalize_channels(load_config(app_dir)?.channels)?;
+        let socket = UdpSocket::bind("0.0.0.0:0").context("failed to bind UDP socket")?;
+        let state = Arc::new(Mutex::new(InnerState::new(channels)));
 
-        let target_logical = channels
-            .iter()
-            .map(|channel| channel.neutral_logical)
-            .collect();
-        let target_applied = channels
-            .iter()
-            .map(|channel| channel.neutral_applied)
-            .collect();
-        let current_applied = channels
-            .iter()
-            .map(|channel| channel.neutral_applied)
-            .collect();
+        let loop_state = Arc::clone(&state);
+        thread::Builder::new()
+            .name("udp-heartbeat".into())
+            .spawn(move || run_heartbeat(&loop_state, &socket, logger))
+            .context("failed to spawn heartbeat thread")?;
 
-        let state = Arc::new(Mutex::new(InnerState {
-            frame_seq: 0,
-            channels,
-            endpoint: None,
-            target_logical,
-            target_applied,
-            current_applied,
-            last_frame: None,
-        }));
-
-        spawn_udp_heartbeat(Arc::clone(&state), Arc::clone(&logger));
-
-        Ok(Self { logger, state })
+        Ok(Self { state })
     }
 
-    pub async fn connect(&self, endpoint: String) -> Result<TransportStatus> {
+    fn lock(&self) -> MutexGuard<'_, InnerState> {
+        self.state.lock().expect("control state mutex poisoned")
+    }
+
+    pub fn connect(&self, endpoint: &str) -> Result<TransportStatus> {
         let endpoint: SocketAddr = endpoint
             .parse()
             .with_context(|| format!("invalid UDP endpoint: {endpoint}"))?;
-        let mut state = self.state.lock().await;
+        let mut state = self.lock();
         state.endpoint = Some(endpoint);
-        info!("UDP executor connected to {}", endpoint);
-        Ok(TransportStatus {
-            connected: true,
-            endpoint: Some(endpoint.to_string()),
-            heartbeat_hz: HEARTBEAT_HZ,
-        })
+        info!("UDP executor connected to {endpoint}");
+        Ok(state.transport_status())
     }
 
-    pub async fn disconnect(&self) -> Result<()> {
-        let mut state = self.state.lock().await;
-        state.endpoint = None;
-        Ok(())
+    pub fn disconnect(&self) {
+        self.lock().endpoint = None;
     }
 
-    pub async fn transport_status(&self) -> TransportStatus {
-        let state = self.state.lock().await;
-        TransportStatus {
-            connected: state.endpoint.is_some(),
-            endpoint: state.endpoint.map(|value| value.to_string()),
-            heartbeat_hz: HEARTBEAT_HZ,
-        }
+    pub fn transport_status(&self) -> TransportStatus {
+        self.lock().transport_status()
     }
 
-    pub async fn channels(&self) -> Vec<MotorChannel> {
-        let state = self.state.lock().await;
-        state.channels.clone()
+    pub fn channels(&self) -> Vec<MotorChannel> {
+        self.lock().channels.clone()
     }
 
-    pub async fn set_motor_target(&self, update: MotorTargetUpdate) -> Result<RuntimeState> {
-        let mut state = self.state.lock().await;
-        if update.motor_id >= MOTOR_COUNT {
-            bail!("motor_id {} out of range", update.motor_id);
-        }
-        let channel = state.channels[update.motor_id].clone();
-        state.target_logical[update.motor_id] = channel.normalized_logical(update.logical_value);
-        state.target_applied[update.motor_id] = channel.logical_to_applied(update.logical_value);
-        Ok(build_runtime_state(&state))
+    pub fn set_motor_target(&self, motor_id: usize, logical: f32) -> Result<RuntimeState> {
+        let mut state = self.lock();
+        state.set_target(motor_id, logical)?;
+        Ok(state.runtime_state())
     }
 
-    pub async fn set_all_targets(&self, logical_values: Vec<f32>) -> Result<RuntimeState> {
+    pub fn set_all_targets(&self, logical_values: &[f32]) -> Result<RuntimeState> {
         if logical_values.len() != MOTOR_COUNT {
-            bail!("logical_values must contain exactly 32 items");
+            bail!("logical_values must contain exactly {MOTOR_COUNT} items");
         }
-
-        let mut state = self.state.lock().await;
-        for (motor_id, logical) in logical_values.into_iter().enumerate() {
-            let channel = state.channels[motor_id].clone();
-            state.target_logical[motor_id] = channel.normalized_logical(logical);
-            state.target_applied[motor_id] = channel.logical_to_applied(logical);
+        let mut state = self.lock();
+        for (motor_id, &logical) in logical_values.iter().enumerate() {
+            state.set_target(motor_id, logical)?;
         }
-        Ok(build_runtime_state(&state))
+        Ok(state.runtime_state())
     }
 
-    pub async fn center_all(&self) -> RuntimeState {
-        let mut state = self.state.lock().await;
-        let channels = state.channels.clone();
-        for (index, channel) in channels.iter().enumerate() {
+    pub fn center_all(&self) -> RuntimeState {
+        let mut state = self.lock();
+        let state = &mut *state;
+        for (index, channel) in state.channels.iter().enumerate() {
             state.target_logical[index] = channel.neutral_logical;
             state.target_applied[index] = channel.neutral_applied;
         }
-        build_runtime_state(&state)
+        state.runtime_state()
     }
 
-    pub async fn runtime_state(&self) -> RuntimeState {
-        let state = self.state.lock().await;
-        build_runtime_state(&state)
+    pub fn runtime_state(&self) -> RuntimeState {
+        self.lock().runtime_state()
     }
 
-    pub async fn last_frame(&self) -> Option<UdpControlFrame> {
-        let state = self.state.lock().await;
-        state.last_frame.clone()
-    }
-
-    pub async fn flush_current_frame(&self) -> Result<Option<UdpControlFrame>> {
-        let state = self.state.lock().await;
-        let endpoint = match state.endpoint {
-            Some(endpoint) => endpoint,
-            None => return Ok(None),
-        };
-        let frame = build_frame(
-            state.frame_seq + 1,
-            "manual-flush".to_string(),
-            state.current_applied.clone(),
-        )?;
-        drop(state);
-
-        send_frame(endpoint, &frame)?;
-        self.logger.append(&frame).await?;
-
-        let mut state = self.state.lock().await;
-        state.frame_seq = frame.frame_id;
-        state.last_frame = Some(frame.clone());
-        Ok(Some(frame))
-    }
-}
-
-pub struct AppState {
-    service: ControlService,
-}
-
-impl AppState {
-    pub fn new(service: ControlService) -> Self {
-        Self { service }
-    }
-
-    pub async fn connect(&self, endpoint: String) -> Result<TransportStatus> {
-        self.service.connect(endpoint).await
-    }
-
-    pub async fn disconnect(&self) -> Result<()> {
-        self.service.disconnect().await
-    }
-
-    pub async fn transport_status(&self) -> TransportStatus {
-        self.service.transport_status().await
-    }
-
-    pub async fn channels(&self) -> Vec<MotorChannel> {
-        self.service.channels().await
-    }
-
-    pub async fn set_motor_target(&self, update: MotorTargetUpdate) -> Result<RuntimeState> {
-        self.service.set_motor_target(update).await
-    }
-
-    pub async fn set_all_targets(&self, logical_values: Vec<f32>) -> Result<RuntimeState> {
-        self.service.set_all_targets(logical_values).await
-    }
-
-    pub async fn center_all(&self) -> RuntimeState {
-        self.service.center_all().await
-    }
-
-    pub async fn runtime_state(&self) -> RuntimeState {
-        self.service.runtime_state().await
-    }
-
-    pub async fn last_frame(&self) -> Option<UdpControlFrame> {
-        self.service.last_frame().await
-    }
-
-    pub async fn flush_current_frame(&self) -> Result<Option<UdpControlFrame>> {
-        self.service.flush_current_frame().await
+    pub fn last_frame(&self) -> Option<UdpControlFrame> {
+        self.lock().last_frame.clone()
     }
 }
 
@@ -383,63 +312,49 @@ fn load_config(app_dir: &Path) -> Result<ConfigFile> {
     let config_path = app_dir.join(CONFIG_PATH);
     let raw = std::fs::read_to_string(&config_path)
         .with_context(|| format!("failed to read motor config {}", config_path.display()))?;
-    let config = serde_json::from_str::<ConfigFile>(&raw)
-        .with_context(|| format!("failed to parse motor config {}", config_path.display()))?;
-    Ok(config)
+    serde_json::from_str::<ConfigFile>(&raw)
+        .with_context(|| format!("failed to parse motor config {}", config_path.display()))
 }
 
 fn normalize_channels(channels: Vec<MotorChannel>) -> Result<Vec<MotorChannel>> {
     if channels.len() != MOTOR_COUNT {
-        bail!("motor config must contain exactly 32 channels");
+        bail!("motor config must contain exactly {MOTOR_COUNT} channels");
     }
 
     let mut slots = vec![None; MOTOR_COUNT];
     for channel in channels {
-        let channel_id = channel.id;
-        if channel.id >= MOTOR_COUNT {
-            bail!("channel id {} out of range", channel.id);
+        let id = channel.id;
+        if id >= MOTOR_COUNT {
+            bail!("channel id {id} out of range");
         }
         if channel.min_applied > channel.max_applied {
-            bail!("channel {} has inverted applied range", channel.id);
+            bail!("channel {id} has inverted applied range");
         }
         if channel.min_logical > channel.max_logical {
-            bail!("channel {} has inverted logical range", channel.id);
+            bail!("channel {id} has inverted logical range");
         }
-        if slots[channel_id].is_some() {
-            bail!("duplicate channel id {}", channel_id);
+        if slots[id].is_some() {
+            bail!("duplicate channel id {id}");
         }
-        slots[channel_id] = Some(channel);
+        slots[id] = Some(channel);
     }
 
-    slots
-        .into_iter()
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| anyhow!("motor config missing channel ids"))
+    // 32 unique in-range ids fill every slot, so this cannot fail.
+    Ok(slots.into_iter().map(Option::unwrap).collect())
 }
 
-fn build_runtime_state(state: &InnerState) -> RuntimeState {
-    RuntimeState {
-        endpoint: state.endpoint.map(|value| value.to_string()),
-        heartbeat_hz: HEARTBEAT_HZ,
-        disabled_motor_ids: state
-            .channels
-            .iter()
-            .filter(|channel| !channel.enabled)
-            .map(|channel| channel.id)
-            .collect(),
-        target_logical: state.target_logical.clone(),
-        target_applied: state.target_applied.clone(),
-        current_applied: state.current_applied.clone(),
-    }
-}
-
-fn build_frame(frame_id: u64, source: String, angles: Vec<f32>) -> Result<UdpControlFrame> {
-    let timestamp_ns = SystemTime::now()
+fn build_frame(
+    frame_id: u64,
+    source: &'static str,
+    angles: Vec<f32>,
+    now: SystemTime,
+) -> Result<UdpControlFrame> {
+    let timestamp_ns = now
         .duration_since(UNIX_EPOCH)
         .context("system clock before UNIX_EPOCH")?
         .as_nanos();
-    let timestamp_rfc3339 = DateTime::<Utc>::from(SystemTime::now())
-        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    let timestamp_rfc3339 =
+        DateTime::<Utc>::from(now).to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
     Ok(UdpControlFrame {
         frame_id,
         timestamp_ns,
@@ -458,74 +373,152 @@ fn step_towards(current: f32, target: f32) -> f32 {
     }
 }
 
-fn spawn_udp_heartbeat(state: Arc<Mutex<InnerState>>, logger: Arc<FrameLogger>) {
-    tauri::async_runtime::spawn(async move {
-        let socket = match UdpSocket::bind("0.0.0.0:0") {
-            Ok(socket) => socket,
+/// Fixed-rate control loop. Owns the socket and logger so frames are built,
+/// sent and logged in strict `frame_id` order.
+fn run_heartbeat(state: &Mutex<InnerState>, socket: &UdpSocket, mut logger: FrameLogger) {
+    let period = Duration::from_nanos(1_000_000_000 / HEARTBEAT_HZ);
+    let mut next_tick = Instant::now();
+    loop {
+        next_tick += period;
+        let now = Instant::now();
+        if next_tick > now {
+            thread::sleep(next_tick - now);
+        } else {
+            // Fell behind (e.g. system sleep): skip missed ticks instead of bursting.
+            next_tick = now;
+        }
+
+        let tick = state
+            .lock()
+            .expect("control state mutex poisoned")
+            .tick(SystemTime::now());
+        let (endpoint, frame) = match tick {
+            Ok(Some(next)) => next,
+            Ok(None) => continue,
             Err(error) => {
-                warn!("failed to bind UDP socket for heartbeat: {error}");
-                return;
+                warn!("failed to build UDP frame: {error:#}");
+                continue;
             }
         };
 
-        let mut ticker = tokio::time::interval(Duration::from_millis(1000 / HEARTBEAT_HZ));
-        loop {
-            ticker.tick().await;
-
-            let maybe_frame = {
-                let mut state = state.lock().await;
-                if let Some(endpoint) = state.endpoint {
-                    for index in 0..MOTOR_COUNT {
-                        state.current_applied[index] =
-                            step_towards(state.current_applied[index], state.target_applied[index]);
-                    }
-
-                    state.frame_seq += 1;
-                    let frame = match build_frame(
-                        state.frame_seq,
-                        "udp-heartbeat".to_string(),
-                        state.current_applied.clone(),
-                    ) {
-                        Ok(frame) => frame,
-                        Err(error) => {
-                            warn!("failed to build UDP frame: {error}");
-                            continue;
-                        }
-                    };
-                    state.last_frame = Some(frame.clone());
-                    Some((endpoint, frame))
-                } else {
-                    None
-                }
-            };
-
-            let Some((endpoint, frame)) = maybe_frame else {
-                continue;
-            };
-
-            let payload = match serde_json::to_vec(&frame) {
-                Ok(payload) => payload,
-                Err(error) => {
-                    warn!("failed to encode UDP frame: {error}");
-                    continue;
-                }
-            };
-
-            if let Err(error) = socket.send_to(&payload, endpoint) {
-                warn!("failed to send UDP frame to {endpoint}: {error}");
-                continue;
-            }
-
-            if let Err(error) = logger.append(&frame).await {
-                warn!("failed to append UDP frame log: {error}");
-            }
+        let payload = serde_json::to_vec(&frame).expect("UdpControlFrame is always serializable");
+        if let Err(error) = socket.send_to(&payload, endpoint) {
+            warn!("failed to send UDP frame to {endpoint}: {error}");
+            continue;
         }
-    });
+        if let Err(error) = logger.append(&frame, &payload) {
+            warn!("failed to append UDP frame log: {error:#}");
+        }
+    }
 }
 
-fn send_frame(endpoint: SocketAddr, frame: &UdpControlFrame) -> Result<()> {
-    let socket = UdpSocket::bind("0.0.0.0:0")?;
-    let payload = serde_json::to_vec(frame)?;
-    socket.send_to(&payload, endpoint)?;
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn channel(id: usize) -> MotorChannel {
+        MotorChannel {
+            id,
+            name: format!("motor_{id:02}"),
+            board: id / 16,
+            channel: id % 16,
+            board_address: 0x40,
+            min_applied: 60.0,
+            max_applied: 120.0,
+            offset: 5.0,
+            min_logical: 55.0,
+            max_logical: 115.0,
+            neutral_applied: 90.0,
+            neutral_logical: 85.0,
+            enabled: true,
+        }
+    }
+
+    fn channels() -> Vec<MotorChannel> {
+        (0..MOTOR_COUNT).map(channel).collect()
+    }
+
+    #[test]
+    fn logical_to_applied_adds_offset_within_limits() {
+        let ch = channel(0);
+        assert_eq!(ch.logical_to_applied(85.0), 90.0);
+        assert_eq!(ch.logical_to_applied(0.0), 60.0);
+        assert_eq!(ch.logical_to_applied(500.0), 120.0);
+    }
+
+    #[test]
+    fn disabled_channel_holds_neutral() {
+        let ch = MotorChannel {
+            enabled: false,
+            ..channel(30)
+        };
+        assert_eq!(ch.logical_to_applied(110.0), 90.0);
+        assert_eq!(ch.normalized_logical(110.0), 85.0);
+    }
+
+    #[test]
+    fn normalize_channels_orders_by_id() {
+        let mut shuffled = channels();
+        shuffled.reverse();
+        let ids: Vec<usize> = normalize_channels(shuffled)
+            .unwrap()
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, (0..MOTOR_COUNT).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn normalize_channels_rejects_invalid_configs() {
+        let mut duplicate = channels();
+        duplicate[1].id = 0;
+        assert!(normalize_channels(duplicate).is_err());
+
+        let mut inverted = channels();
+        inverted[3].min_applied = 200.0;
+        assert!(normalize_channels(inverted).is_err());
+
+        let mut out_of_range = channels();
+        out_of_range[31].id = 32;
+        assert!(normalize_channels(out_of_range).is_err());
+
+        assert!(normalize_channels(channels()[..31].to_vec()).is_err());
+    }
+
+    #[test]
+    fn step_towards_is_rate_limited() {
+        assert_eq!(step_towards(90.0, 100.0), 92.0);
+        assert_eq!(step_towards(90.0, 80.0), 88.0);
+        assert_eq!(step_towards(90.0, 91.5), 91.5);
+    }
+
+    #[test]
+    fn tick_is_idle_while_disconnected() {
+        let mut state = InnerState::new(channels());
+        state.set_target(0, 115.0).unwrap();
+        assert!(state.tick(SystemTime::now()).unwrap().is_none());
+        assert_eq!(state.current_applied[0], 90.0);
+        assert_eq!(state.frame_seq, 0);
+    }
+
+    #[test]
+    fn tick_interpolates_with_monotonic_frame_ids() {
+        let mut state = InnerState::new(channels());
+        state.endpoint = Some("127.0.0.1:6000".parse().unwrap());
+        state.set_target(0, 115.0).unwrap();
+
+        let ids: Vec<u64> = (0..20)
+            .map(|_| state.tick(SystemTime::now()).unwrap().unwrap().1.frame_id)
+            .collect();
+        assert_eq!(ids, (1..=20).collect::<Vec<_>>());
+        // 90 -> 120 at 2 deg/tick settles after 15 ticks.
+        assert_eq!(state.current_applied[0], 120.0);
+        assert_eq!(state.last_frame.unwrap().angles[0], 120.0);
+    }
+
+    #[test]
+    fn set_target_rejects_unknown_motor() {
+        let mut state = InnerState::new(channels());
+        assert!(state.set_target(MOTOR_COUNT, 90.0).is_err());
+    }
 }

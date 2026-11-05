@@ -1,87 +1,67 @@
 mod control;
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::Path;
 
-use control::{
-    AppState, MotorChannel, MotorTargetUpdate, RuntimeState, TransportStatus, UdpControlFrame,
-};
+use control::{ControlService, MotorChannel, RuntimeState, TransportStatus, UdpControlFrame};
 use tauri::{Manager, State};
 
-#[tauri::command]
-async fn connect_pi(
-    state: State<'_, Arc<AppState>>,
-    endpoint: String,
-) -> Result<TransportStatus, String> {
-    state.connect(endpoint).await.map_err(|err| err.to_string())
+type Service<'a> = State<'a, ControlService>;
+
+fn to_command_error(err: anyhow::Error) -> String {
+    format!("{err:#}")
 }
 
 #[tauri::command]
-async fn disconnect_pi(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    state.disconnect().await.map_err(|err| err.to_string())
+fn connect_pi(service: Service<'_>, endpoint: String) -> Result<TransportStatus, String> {
+    service.connect(&endpoint).map_err(to_command_error)
 }
 
 #[tauri::command]
-async fn get_transport_status(state: State<'_, Arc<AppState>>) -> Result<TransportStatus, String> {
-    Ok(state.transport_status().await)
+fn disconnect_pi(service: Service<'_>) {
+    service.disconnect();
 }
 
 #[tauri::command]
-async fn get_motor_channels(state: State<'_, Arc<AppState>>) -> Result<Vec<MotorChannel>, String> {
-    Ok(state.channels().await)
+fn get_transport_status(service: Service<'_>) -> TransportStatus {
+    service.transport_status()
 }
 
 #[tauri::command]
-async fn set_motor_target(
-    state: State<'_, Arc<AppState>>,
+fn get_motor_channels(service: Service<'_>) -> Vec<MotorChannel> {
+    service.channels()
+}
+
+#[tauri::command]
+fn set_motor_target(
+    service: Service<'_>,
     motor_id: usize,
     logical_value: f32,
 ) -> Result<RuntimeState, String> {
-    state
-        .set_motor_target(MotorTargetUpdate {
-            motor_id,
-            logical_value,
-        })
-        .await
-        .map_err(|err| err.to_string())
+    service
+        .set_motor_target(motor_id, logical_value)
+        .map_err(to_command_error)
 }
 
 #[tauri::command]
-async fn set_all_targets(
-    state: State<'_, Arc<AppState>>,
-    logical_values: Vec<f32>,
-) -> Result<RuntimeState, String> {
-    state
-        .set_all_targets(logical_values)
-        .await
-        .map_err(|err| err.to_string())
+fn set_all_targets(service: Service<'_>, logical_values: Vec<f32>) -> Result<RuntimeState, String> {
+    service
+        .set_all_targets(&logical_values)
+        .map_err(to_command_error)
 }
 
 #[tauri::command]
-async fn center_all(state: State<'_, Arc<AppState>>) -> Result<RuntimeState, String> {
-    Ok(state.center_all().await)
+fn center_all(service: Service<'_>) -> RuntimeState {
+    service.center_all()
 }
 
 #[tauri::command]
-async fn get_runtime_state(state: State<'_, Arc<AppState>>) -> Result<RuntimeState, String> {
-    Ok(state.runtime_state().await)
+fn get_runtime_state(service: Service<'_>) -> RuntimeState {
+    service.runtime_state()
 }
 
 #[tauri::command]
-async fn get_last_frame(
-    state: State<'_, Arc<AppState>>,
-) -> Result<Option<UdpControlFrame>, String> {
-    Ok(state.last_frame().await)
-}
-
-#[tauri::command]
-async fn flush_current_frame(
-    state: State<'_, Arc<AppState>>,
-) -> Result<Option<UdpControlFrame>, String> {
-    state
-        .flush_current_frame()
-        .await
-        .map_err(|err| err.to_string())
+fn get_last_frame(service: Service<'_>) -> Option<UdpControlFrame> {
+    service.last_frame()
 }
 
 fn init_tracing() {
@@ -91,28 +71,14 @@ fn init_tracing() {
     fmt().with_env_filter(filter).compact().init();
 }
 
-fn default_log_dir(app_handle: &tauri::AppHandle) -> PathBuf {
-    app_handle
-        .path()
-        .app_local_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("./logs"))
-        .join("logs")
-}
-
-fn app_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+fn main() {
     init_tracing();
 
     tauri::Builder::default()
         .setup(|app| {
-            let log_dir = default_log_dir(app.handle());
-            let service =
-                tauri::async_runtime::block_on(control::ControlService::new(log_dir, app_dir()))?;
-            app.manage(Arc::new(AppState::new(service)));
+            let log_dir = app.path().app_local_data_dir()?.join("logs");
+            let app_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+            app.manage(ControlService::new(&log_dir, app_dir)?);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -125,12 +91,7 @@ pub fn run() {
             center_all,
             get_runtime_state,
             get_last_frame,
-            flush_current_frame,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run tauri application");
-}
-
-fn main() {
-    run();
 }

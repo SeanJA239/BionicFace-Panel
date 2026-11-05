@@ -83,7 +83,3 @@ export async function getRuntimeState(): Promise<RuntimeState> {
 export async function getLastFrame(): Promise<UdpControlFrame | null> {
   return safeInvoke("get_last_frame");
 }
-
-export async function flushCurrentFrame(): Promise<UdpControlFrame | null> {
-  return safeInvoke("flush_current_frame");
-}

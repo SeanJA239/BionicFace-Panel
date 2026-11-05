@@ -1,10 +1,12 @@
 # BionicFace Panel 配置与运行指南
+
 接下来你们实际使用时，建议固定成这条顺序：
 
 修改 config.py
 运行 python3 raspi/export_config_json.py
 启动树莓派 servo_server.py
 启动 npm run tauri dev
+
 ## 0. 当前版本说明
 
 当前代码已切换到“可视化硬件标定与数据采集控制台”架构：
@@ -556,7 +558,6 @@ npm run tauri dev
 
 - `Connect`
 - `Center All`
-- `Flush`
 
 若连接成功，即可开始：
 
@@ -594,7 +595,7 @@ npm run tauri dev
 - 两台设备是否在同一局域网
 - 树莓派服务是否启动
 - IP 地址是否正确
-- 防火墙是否拦截 5555 端口
+- 防火墙是否拦截 UDP 6000 端口
 
 ### 15.4 树莓派检测不到 PCA9685
 

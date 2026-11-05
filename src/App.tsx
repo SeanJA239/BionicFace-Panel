@@ -3,14 +3,13 @@ import {
   centerAll,
   connectPi,
   disconnectPi,
-  flushCurrentFrame,
   getLastFrame,
   getMotorChannels,
   getRuntimeState,
   getTransportStatus,
-  setMotorTarget,
   type MotorChannel,
   type RuntimeState,
+  setMotorTarget,
   type UdpControlFrame,
 } from "./tauri";
 
@@ -97,16 +96,6 @@ function App() {
     }
   }
 
-  async function handleFlush() {
-    try {
-      const frame = await flushCurrentFrame();
-      setLastFrame(frame);
-      setStatus(frame ? `Frame ${frame.frameId} sent immediately` : "No UDP endpoint configured");
-    } catch (error) {
-      setStatus(String(error));
-    }
-  }
-
   async function handleSliderChange(motorId: number, value: number) {
     setRuntime((current) => {
       const next = { ...current, targetLogical: [...current.targetLogical] };
@@ -140,15 +129,14 @@ function App() {
             <input value={endpoint} onChange={(event) => setEndpoint(event.target.value)} />
           </label>
           <div className="button-row">
-            <button onClick={handleConnect}>Connect</button>
-            <button className="secondary" onClick={handleDisconnect}>
+            <button type="button" onClick={handleConnect}>
+              Connect
+            </button>
+            <button type="button" className="secondary" onClick={handleDisconnect}>
               Disconnect
             </button>
-            <button className="secondary" onClick={handleCenterAll}>
+            <button type="button" className="secondary" onClick={handleCenterAll}>
               Center All
-            </button>
-            <button className="secondary" onClick={handleFlush}>
-              Flush
             </button>
           </div>
           <p className="status-line">{connected ? "Transport: connected" : "Transport: idle"}</p>
@@ -183,7 +171,8 @@ function App() {
                       #{channel.id} {channel.name}
                     </strong>
                     <span>
-                      board {channel.board} / ch {channel.channel} / offset {channel.offset.toFixed(1)}
+                      board {channel.board} / ch {channel.channel} / offset{" "}
+                      {channel.offset.toFixed(1)}
                     </span>
                     {!channel.enabled ? (
                       <span className="channel-badge">disabled for current neck redesign</span>
@@ -214,7 +203,7 @@ function App() {
               <p className="panel-kicker">Runtime</p>
               <h2>Transport and frame monitor</h2>
             </div>
-            <button className="secondary" onClick={refreshLastFrame}>
+            <button type="button" className="secondary" onClick={refreshLastFrame}>
               Refresh Frame
             </button>
           </div>

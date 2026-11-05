@@ -37,7 +37,8 @@ export function LibraryPanel({
 
       <p className="panel-note">
         Poses live in <code>config/poses.toml</code>, sequences in{" "}
-        <code>config/sequences.toml</code>. Moving a slider or applying a pose stops playback.
+        <code>config/sequences.toml</code>. Applying a pose or Center All stops playback; playing a
+        sequence takes its motors back from slider overrides.
       </p>
 
       <div className="library-row">

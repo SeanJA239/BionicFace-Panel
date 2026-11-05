@@ -9,12 +9,17 @@ use serde::{Deserialize, Serialize};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Who produced the targets a frame is driving towards.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+/// A producer of motor targets; see `arbiter` for how sources are ranked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Manual,
     Playback,
+}
+
+impl Serialize for Source {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -23,12 +28,11 @@ pub struct UdpControlFrame {
     pub frame_id: u64,
     pub timestamp_ns: u128,
     pub timestamp_rfc3339: String,
-    pub source: Source,
     pub angles: Vec<f32>,
 }
 
 impl UdpControlFrame {
-    pub fn new(frame_id: u64, source: Source, angles: Vec<f32>, now: SystemTime) -> Result<Self> {
+    pub fn new(frame_id: u64, angles: Vec<f32>, now: SystemTime) -> Result<Self> {
         let timestamp_ns = now
             .duration_since(UNIX_EPOCH)
             .context("system clock before UNIX_EPOCH")?
@@ -37,7 +41,6 @@ impl UdpControlFrame {
             frame_id,
             timestamp_ns,
             timestamp_rfc3339: rfc3339(now),
-            source,
             angles,
         })
     }
@@ -169,10 +172,9 @@ mod tests {
 
     #[test]
     fn frames_are_tagged_for_the_pi() {
-        let frame = UdpControlFrame::new(1, Source::Manual, vec![90.0; 32], SystemTime::now());
+        let frame = UdpControlFrame::new(1, vec![90.0; 32], SystemTime::now());
         let json = serde_json::to_value(frame.unwrap()).unwrap();
         assert_eq!(json["type"], "frame");
-        assert_eq!(json["source"], "manual");
         assert_eq!(json["frameId"], 1);
     }
 }

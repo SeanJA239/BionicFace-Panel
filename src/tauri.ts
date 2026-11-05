@@ -39,7 +39,8 @@ export type RuntimeState = {
   endpoint: string | null;
   heartbeatHz: number;
   disabledMotorIds: number[];
-  source: Source;
+  /** Source driving each motor; null holds the last target. */
+  owners: (Source | null)[];
   playback: PlaybackStatus | null;
   session: SessionInfo | null;
   targetLogical: number[];
@@ -51,7 +52,6 @@ export type UdpControlFrame = {
   frameId: number;
   timestampNs: number;
   timestampRfc3339: string;
-  source: Source;
   angles: number[];
 };
 
@@ -91,6 +91,11 @@ export async function setMotorTarget(motorId: number, logicalValue: number): Pro
 
 export async function setAllTargets(logicalValues: number[]): Promise<RuntimeState> {
   return safeInvoke("set_all_targets", { logicalValues });
+}
+
+/** Releases the manual override on one motor, or on all motors when `motorId` is null. */
+export async function releaseManual(motorId: number | null): Promise<RuntimeState> {
+  return safeInvoke("release_manual", { motorId });
 }
 
 export async function centerAll(): Promise<RuntimeState> {

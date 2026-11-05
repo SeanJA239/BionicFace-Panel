@@ -399,3 +399,29 @@ h2 {
   gap: 8px;
   margin-top: 12px;
 }
+
+.owner-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+}
+
+.owner-badge.manual {
+  background: rgba(234, 179, 8, 0.2);
+}
+
+.owner-badge.playback {
+  background: rgba(59, 130, 246, 0.2);
+}
+
+.owner-badge .release {
+  padding: 0 4px;
+  min-width: 0;
+  background: transparent;
+  color: inherit;
+  border: none;
+}

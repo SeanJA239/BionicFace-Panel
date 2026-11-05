@@ -3,6 +3,7 @@
 //! [`ControlService`] owns the 100 Hz heartbeat to the Pi executor. Hosts (the
 //! Tauri panel, the `face-ctl` CLI) only call its methods.
 
+mod arbiter;
 mod config;
 mod control;
 mod library;

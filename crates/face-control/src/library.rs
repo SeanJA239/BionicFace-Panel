@@ -79,11 +79,17 @@ pub struct Sequence {
     repeat: u32,
     /// `(at seconds, logical targets)`; starts at 0 and strictly increases.
     keyframes: Vec<(f32, Vec<f32>)>,
+    /// Motors that differ from neutral in some keyframe; playback drives only these.
+    channels: Vec<usize>,
 }
 
 impl Sequence {
     fn cycle_s(&self) -> f32 {
         self.keyframes.last().expect("validated non-empty").0
+    }
+
+    pub fn channels(&self) -> &[usize] {
+        &self.channels
     }
 
     pub fn duration_s(&self) -> f32 {
@@ -236,7 +242,7 @@ fn resolve_sequence(poses: &BTreeMap<String, Vec<f32>>, raw: RawSequence) -> Res
         raw.keyframes.windows(2).all(|w| w[0].at < w[1].at),
         "{name:?}: keyframe times must strictly increase"
     );
-    let keyframes = raw
+    let keyframes: Vec<(f32, Vec<f32>)> = raw
         .keyframes
         .into_iter()
         .map(|kf| match poses.get(&kf.pose) {
@@ -244,10 +250,19 @@ fn resolve_sequence(poses: &BTreeMap<String, Vec<f32>>, raw: RawSequence) -> Res
             None => bail!("{name:?}: unknown pose {:?}", kf.pose),
         })
         .collect::<Result<_>>()?;
+    let neutral = &poses[NEUTRAL];
+    let channels = (0..neutral.len())
+        .filter(|&id| {
+            keyframes
+                .iter()
+                .any(|(_, values)| values[id] != neutral[id])
+        })
+        .collect();
     Ok(Sequence {
         name,
         repeat: raw.repeat,
         keyframes,
+        channels,
     })
 }
 
@@ -287,6 +302,7 @@ mod tests {
         "#;
         let nod = library(POSES, sequences).unwrap().sequence("nod").unwrap();
         assert_eq!(nod.duration_s(), 8.0);
+        assert_eq!(nod.channels(), [0]);
         let at = |t: f32| nod.sample(t).map(|v| v[0]);
         assert_eq!(at(0.0), Some(85.0));
         assert_eq!(at(1.0), Some(95.0));

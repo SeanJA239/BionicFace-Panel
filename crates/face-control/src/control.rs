@@ -1,4 +1,5 @@
-//! Control loop: logical targets -> rate-limited interpolation -> UDP frames at 100 Hz.
+//! Control loop: source claims -> arbitrated logical targets -> rate-limited
+//! interpolation -> UDP frames at 100 Hz.
 
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
@@ -10,6 +11,7 @@ use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use tracing::{info, warn};
 
+use crate::arbiter::Arbiter;
 use crate::config::{FaceConfig, MotorChannel, MOTOR_COUNT};
 use crate::library::{self, Library, LibrarySummary, Sequence};
 use crate::protocol::{goodbye, handshake, Source, UdpControlFrame};
@@ -24,7 +26,8 @@ pub struct RuntimeState {
     pub endpoint: Option<String>,
     pub heartbeat_hz: u64,
     pub disabled_motor_ids: Vec<usize>,
-    pub source: Source,
+    /// Source driving each motor; `None` holds the last target.
+    pub owners: Vec<Option<Source>>,
     pub playback: Option<PlaybackStatus>,
     pub session: Option<SessionInfo>,
     pub target_logical: Vec<f32>,
@@ -72,6 +75,8 @@ struct InnerState {
     frame_seq: u64,
     channels: Vec<MotorChannel>,
     link: Option<Link>,
+    arbiter: Arbiter,
+    owners: Vec<Option<Source>>,
     playback: Option<Playback>,
     target_logical: Vec<f32>,
     target_applied: Vec<f32>,
@@ -89,31 +94,35 @@ impl InnerState {
             current_applied: neutral_applied,
             channels,
             link: None,
+            arbiter: Arbiter::new(),
+            owners: vec![None; MOTOR_COUNT],
             playback: None,
             last_frame: None,
         }
     }
 
-    fn write_target(&mut self, motor_id: usize, logical: f32) {
-        let channel = &self.channels[motor_id];
-        self.target_logical[motor_id] = channel.normalized_logical(logical);
-        self.target_applied[motor_id] = channel.logical_to_applied(logical);
-    }
-
-    fn write_targets(&mut self, logical: &[f32]) {
-        for (motor_id, &value) in logical.iter().enumerate() {
-            self.write_target(motor_id, value);
+    /// Recomputes targets from the arbiter. Unclaimed motors keep their target.
+    fn resolve(&mut self) {
+        for motor_id in 0..MOTOR_COUNT {
+            let winner = self.arbiter.winner(motor_id);
+            self.owners[motor_id] = winner.map(|(source, _)| source);
+            if let Some((_, logical)) = winner {
+                let channel = &self.channels[motor_id];
+                self.target_logical[motor_id] = channel.normalized_logical(logical);
+                self.target_applied[motor_id] = channel.logical_to_applied(logical);
+            }
         }
     }
 
-    /// Operator input always wins: it interrupts any running playback.
+    /// Overrides one motor until released; playback keeps driving the others.
     fn set_manual_target(&mut self, motor_id: usize, logical: f32) -> Result<()> {
         ensure!(motor_id < MOTOR_COUNT, "motor_id {motor_id} out of range");
-        self.stop_playback(StopReason::ManualInput)?;
-        self.write_target(motor_id, logical);
+        self.arbiter.claim(Source::Manual, motor_id, logical);
+        self.resolve();
         Ok(())
     }
 
+    /// Whole-face manual command: stops playback and claims every motor.
     fn set_manual_targets(&mut self, logical: &[f32]) -> Result<()> {
         ensure!(
             logical.len() == MOTOR_COUNT,
@@ -121,7 +130,23 @@ impl InnerState {
             logical.len()
         );
         self.stop_playback(StopReason::ManualInput)?;
-        self.write_targets(logical);
+        for (motor_id, &value) in logical.iter().enumerate() {
+            self.arbiter.claim(Source::Manual, motor_id, value);
+        }
+        self.resolve();
+        Ok(())
+    }
+
+    /// Hands motors back to playback, or lets them hold if nothing else claims them.
+    fn release_manual(&mut self, motor_id: Option<usize>) -> Result<()> {
+        match motor_id {
+            Some(id) => {
+                ensure!(id < MOTOR_COUNT, "motor_id {id} out of range");
+                self.arbiter.release(Source::Manual, id);
+            }
+            None => self.arbiter.release_all(Source::Manual),
+        }
+        self.resolve();
         Ok(())
     }
 
@@ -136,12 +161,16 @@ impl InnerState {
         Ok(())
     }
 
+    /// Starting a sequence takes its motors back from manual overrides.
     fn start_playback(&mut self, sequence: Sequence, now: Instant) -> Result<()> {
         ensure!(
             self.link.is_some(),
             "connect to the Pi before playing a sequence"
         );
         self.stop_playback(StopReason::Requested)?;
+        for &motor_id in sequence.channels() {
+            self.arbiter.release(Source::Manual, motor_id);
+        }
         self.log_event(Event::PlaybackStarted {
             sequence: sequence.name.clone(),
         })?;
@@ -153,13 +182,15 @@ impl InnerState {
     }
 
     fn stop_playback(&mut self, reason: StopReason) -> Result<()> {
-        match self.playback.take() {
-            Some(playback) => self.log_event(Event::PlaybackStopped {
-                sequence: playback.sequence.name,
-                reason,
-            }),
-            None => Ok(()),
-        }
+        let Some(playback) = self.playback.take() else {
+            return Ok(());
+        };
+        self.arbiter.release_all(Source::Playback);
+        self.resolve();
+        self.log_event(Event::PlaybackStopped {
+            sequence: playback.sequence.name,
+            reason,
+        })
     }
 
     /// Ends the current session and returns the endpoint it was linked to.
@@ -172,11 +203,31 @@ impl InnerState {
         Ok(self.link.take().map(|link| link.endpoint))
     }
 
-    fn source(&self) -> Source {
-        match self.playback {
-            Some(_) => Source::Playback,
-            None => Source::Manual,
+    /// Feeds the playback claims for `at`; on completion applies the last
+    /// keyframe and releases the motors, which then hold that pose.
+    fn advance_playback(&mut self, at: Instant) -> Result<()> {
+        let Some(playback) = &self.playback else {
+            return Ok(());
+        };
+        let elapsed_s = at.saturating_duration_since(playback.started).as_secs_f32();
+        let sample = playback.sequence.sample(elapsed_s);
+        let finished = sample.is_none();
+        let targets = sample.unwrap_or_else(|| playback.sequence.final_targets().to_vec());
+        for &motor_id in playback.sequence.channels() {
+            self.arbiter
+                .claim(Source::Playback, motor_id, targets[motor_id]);
         }
+        self.resolve();
+
+        if finished {
+            let playback = self.playback.take().expect("checked above");
+            self.arbiter.release_all(Source::Playback);
+            self.resolve();
+            self.log_event(Event::PlaybackFinished {
+                sequence: playback.sequence.name,
+            })?;
+        }
+        Ok(())
     }
 
     /// Advances playback and interpolation by one heartbeat. Everything is
@@ -187,30 +238,12 @@ impl InnerState {
         };
         let (endpoint, log) = (link.endpoint, Arc::clone(&link.log));
 
-        if let Some(playback) = &self.playback {
-            let elapsed_s = at.saturating_duration_since(playback.started).as_secs_f32();
-            match playback.sequence.sample(elapsed_s) {
-                Some(targets) => self.write_targets(&targets),
-                None => {
-                    let finished = self.playback.take().expect("checked above");
-                    self.write_targets(finished.sequence.final_targets());
-                    self.log_event(Event::PlaybackFinished {
-                        sequence: finished.sequence.name,
-                    })?;
-                }
-            }
-        }
-
+        self.advance_playback(at)?;
         for (current, target) in self.current_applied.iter_mut().zip(&self.target_applied) {
             *current = step_towards(*current, *target);
         }
         self.frame_seq += 1;
-        let frame = UdpControlFrame::new(
-            self.frame_seq,
-            self.source(),
-            self.current_applied.clone(),
-            now,
-        )?;
+        let frame = UdpControlFrame::new(self.frame_seq, self.current_applied.clone(), now)?;
         self.last_frame = Some(frame.clone());
         Ok(Some(Tick {
             endpoint,
@@ -219,6 +252,7 @@ impl InnerState {
                 frame,
                 at,
                 target_logical: self.target_logical.clone(),
+                owners: self.owners.clone(),
             },
         }))
     }
@@ -233,7 +267,7 @@ impl InnerState {
                 .filter(|channel| !channel.enabled)
                 .map(|channel| channel.id)
                 .collect(),
-            source: self.source(),
+            owners: self.owners.clone(),
             playback: self.playback.as_ref().map(|playback| PlaybackStatus {
                 sequence: playback.sequence.name.clone(),
                 elapsed_s: playback.started.elapsed().as_secs_f32(),
@@ -366,6 +400,13 @@ impl ControlService {
     pub fn set_all_targets(&self, logical_values: &[f32]) -> Result<RuntimeState> {
         let mut state = self.lock();
         state.set_manual_targets(logical_values)?;
+        Ok(state.runtime_state())
+    }
+
+    /// Releases the manual override on one motor, or on all motors for `None`.
+    pub fn release_manual(&self, motor_id: Option<usize>) -> Result<RuntimeState> {
+        let mut state = self.lock();
+        state.release_manual(motor_id)?;
         Ok(state.runtime_state())
     }
 
@@ -525,12 +566,12 @@ mod tests {
             .collect()
     }
 
-    /// Two-keyframe sequence moving motor 0 from neutral (85) to 105 in 1 s.
+    /// Moves motors 0 and 1 from neutral (85) to 105 over 1 s.
     fn raise_sequence() -> Sequence {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("poses.toml"),
-            "[poses.up]\nmotor_00 = 105.0\n",
+            "[poses.up]\nmotor_00 = 105.0\nmotor_01 = 105.0\n",
         )
         .unwrap();
         std::fs::write(
@@ -543,6 +584,11 @@ mod tests {
             .unwrap()
             .sequence("raise")
             .unwrap()
+    }
+
+    fn tick_at(state: &mut InnerState, start: Instant, s: f32) -> FrameRecord {
+        let at = start + Duration::from_secs_f32(s);
+        state.tick(SystemTime::now(), at).unwrap().unwrap().record
     }
 
     #[test]
@@ -583,6 +629,7 @@ mod tests {
     fn manual_target_rejects_unknown_motor() {
         let mut state = InnerState::new(channels());
         assert!(state.set_manual_target(MOTOR_COUNT, 90.0).is_err());
+        assert!(state.release_manual(Some(MOTOR_COUNT)).is_err());
     }
 
     #[test]
@@ -593,22 +640,21 @@ mod tests {
     }
 
     #[test]
-    fn playback_drives_targets_then_holds_final_pose() {
+    fn playback_drives_its_motors_then_holds_final_pose() {
         let (mut state, _dir) = connected_state();
         let start = Instant::now();
         state.start_playback(raise_sequence(), start).unwrap();
 
-        let tick = |state: &mut InnerState, s: f32| {
-            let at = start + Duration::from_secs_f32(s);
-            state.tick(SystemTime::now(), at).unwrap().unwrap().record
-        };
-        let record = tick(&mut state, 0.5);
-        assert_eq!(record.frame.source, Source::Playback);
-        assert_eq!(record.target_logical[0], 95.0);
+        let record = tick_at(&mut state, start, 0.5);
+        assert_eq!(record.target_logical[..2], [95.0, 95.0]);
+        assert_eq!(
+            record.owners[..3],
+            [Some(Source::Playback), Some(Source::Playback), None]
+        );
 
-        let record = tick(&mut state, 1.0);
-        assert_eq!(record.frame.source, Source::Manual);
-        assert_eq!(record.target_logical[0], 105.0);
+        let record = tick_at(&mut state, start, 1.0);
+        assert_eq!(record.target_logical[..2], [105.0, 105.0]);
+        assert_eq!(record.owners[..2], [None, None]);
         assert!(state.playback.is_none());
         assert_eq!(
             events(&session_dir(&state)),
@@ -617,17 +663,67 @@ mod tests {
     }
 
     #[test]
-    fn manual_input_interrupts_playback() {
+    fn slider_overrides_one_motor_while_playback_continues() {
+        let (mut state, _dir) = connected_state();
+        let start = Instant::now();
+        state.start_playback(raise_sequence(), start).unwrap();
+        state.set_manual_target(0, 70.0).unwrap();
+
+        let record = tick_at(&mut state, start, 0.5);
+        assert_eq!(
+            record.owners[..2],
+            [Some(Source::Manual), Some(Source::Playback)]
+        );
+        assert_eq!(record.target_logical[..2], [70.0, 95.0]);
+
+        // Releasing hands the motor back to the running sequence.
+        state.release_manual(Some(0)).unwrap();
+        let record = tick_at(&mut state, start, 0.75);
+        assert_eq!(record.owners[0], Some(Source::Playback));
+        assert_eq!(record.target_logical[0], 100.0);
+    }
+
+    #[test]
+    fn starting_playback_takes_its_motors_from_manual_only() {
+        let (mut state, _dir) = connected_state();
+        state.set_manual_target(0, 70.0).unwrap();
+        state.set_manual_target(5, 70.0).unwrap();
+        let start = Instant::now();
+        state.start_playback(raise_sequence(), start).unwrap();
+
+        let record = tick_at(&mut state, start, 0.5);
+        assert_eq!(record.owners[0], Some(Source::Playback));
+        assert_eq!(record.owners[5], Some(Source::Manual));
+        assert_eq!(record.target_logical[5], 70.0);
+    }
+
+    #[test]
+    fn whole_face_command_stops_playback() {
         let (mut state, _dir) = connected_state();
         let dir = session_dir(&state);
-        let result = state.start_playback(raise_sequence(), Instant::now());
-        result.unwrap();
-        state.set_manual_target(3, 100.0).unwrap();
+        let start = Instant::now();
+        state.start_playback(raise_sequence(), start).unwrap();
+        tick_at(&mut state, start, 0.5);
+
+        let neutral: Vec<f32> = state.channels.iter().map(|c| c.neutral_logical).collect();
+        state.set_manual_targets(&neutral).unwrap();
         assert!(state.playback.is_none());
+        assert_eq!(state.owners, vec![Some(Source::Manual); MOTOR_COUNT]);
+        assert_eq!(state.target_logical[0], 85.0);
+
         state.close_link().unwrap();
         assert_eq!(
             events(&dir),
             ["playbackStarted", "playbackStopped", "disconnected"]
         );
+    }
+
+    #[test]
+    fn released_motors_hold_their_last_target() {
+        let mut state = InnerState::new(channels());
+        state.set_manual_target(0, 70.0).unwrap();
+        state.release_manual(None).unwrap();
+        assert_eq!(state.owners[0], None);
+        assert_eq!(state.target_logical[0], 70.0);
     }
 }

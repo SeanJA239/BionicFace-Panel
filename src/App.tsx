@@ -13,6 +13,7 @@ import {
   type MotorChannel,
   playSequence,
   type RuntimeState,
+  releaseManual,
   savePose,
   setMotorTarget,
   stopPlayback,
@@ -127,9 +128,7 @@ function App() {
               Center All
             </button>
           </div>
-          <p className="status-line">
-            {connected ? `Transport: connected (${runtime.source})` : "Transport: idle"}
-          </p>
+          <p className="status-line">{connected ? "Transport: connected" : "Transport: idle"}</p>
           <p className="status-line muted">{status}</p>
         </div>
       </section>
@@ -141,15 +140,30 @@ function App() {
               <p className="panel-kicker">Sliders</p>
               <h2>Logical target input</h2>
             </div>
-            <p className="panel-note">
-              Disabled channels remain in protocol but hold their neutral values.
-            </p>
+            <button
+              type="button"
+              className="secondary"
+              disabled={!runtime.owners.includes("manual")}
+              onClick={() =>
+                run(
+                  async () => setRuntime(await releaseManual(null)),
+                  "Released all manual overrides",
+                )
+              }
+            >
+              Release all manual
+            </button>
           </div>
+          <p className="panel-note">
+            Moving a slider overrides that motor until released; a playing sequence keeps driving
+            the others. Disabled channels hold their neutral values.
+          </p>
 
           <div className="slider-stack calibration-grid">
             {channels.map((channel) => {
               const logicalValue = runtime.targetLogical[channel.id];
               const appliedValue = runtime.currentApplied[channel.id];
+              const owner = runtime.owners[channel.id];
 
               return (
                 <label
@@ -165,6 +179,24 @@ function App() {
                       {channel.offset.toFixed(1)}
                     </span>
                     {!channel.enabled ? <span className="channel-badge">disabled</span> : null}
+                    {owner ? (
+                      <span className={`owner-badge ${owner}`}>
+                        {owner}
+                        {owner === "manual" ? (
+                          <button
+                            type="button"
+                            className="release"
+                            title="Release manual override"
+                            onClick={(event) => {
+                              event.preventDefault();
+                              run(async () => setRuntime(await releaseManual(channel.id)));
+                            }}
+                          >
+                            ×
+                          </button>
+                        ) : null}
+                      </span>
+                    ) : null}
                   </div>
                   <input
                     type="range"

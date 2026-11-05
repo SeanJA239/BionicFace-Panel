@@ -4,7 +4,7 @@
 //! <root>/<session id>/
 //!   session.json   metadata (endpoint, config hash, start time)
 //!   face.toml      calibration snapshot in effect for this session
-//!   frames.jsonl   one record per sent frame
+//!   frames.jsonl   one record per sent frame, with the source owning each motor
 //!   frames.csv     same records, flat columns for analysis tools
 //!   events.jsonl   pose / playback / disconnect events
 //! ```
@@ -23,7 +23,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::config::{FaceConfig, MOTOR_COUNT};
-use crate::protocol::{rfc3339, UdpControlFrame};
+use crate::protocol::{rfc3339, Source, UdpControlFrame};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,7 +54,7 @@ pub enum Event {
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StopReason {
-    /// The operator moved a slider, applied a pose or centered all motors.
+    /// The operator applied a pose or centered all motors.
     ManualInput,
     Requested,
     Disconnected,
@@ -65,6 +65,8 @@ pub struct FrameRecord {
     pub frame: UdpControlFrame,
     pub at: Instant,
     pub target_logical: Vec<f32>,
+    /// Source driving each motor; `None` holds the last target.
+    pub owners: Vec<Option<Source>>,
 }
 
 pub struct SessionLog {
@@ -91,9 +93,9 @@ struct FrameLine<'a> {
     timestamp_ns: u128,
     timestamp_rfc3339: &'a str,
     monotonic_ns: u128,
-    source: crate::protocol::Source,
     applied: &'a [f32],
     target_logical: &'a [f32],
+    owners: &'a [Option<Source>],
 }
 
 #[derive(Serialize)]
@@ -140,12 +142,12 @@ impl SessionLog {
             "timestamp_ns",
             "timestamp_rfc3339",
             "monotonic_ns",
-            "source",
         ]
         .map(String::from)
         .into();
         header.extend((0..MOTOR_COUNT).map(|i| format!("applied_{i:02}")));
         header.extend((0..MOTOR_COUNT).map(|i| format!("target_{i:02}")));
+        header.extend((0..MOTOR_COUNT).map(|i| format!("owner_{i:02}")));
         frames_csv.write_record(header)?;
 
         Ok(Self {
@@ -172,9 +174,9 @@ impl SessionLog {
             timestamp_ns: frame.timestamp_ns,
             timestamp_rfc3339: &frame.timestamp_rfc3339,
             monotonic_ns: self.monotonic_ns(record.at),
-            source: frame.source,
             applied: &frame.angles,
             target_logical: &record.target_logical,
+            owners: &record.owners,
         };
         serde_json::to_writer(&mut self.frames_jsonl, &line)?;
         self.frames_jsonl.write_all(b"\n")?;
@@ -185,13 +187,13 @@ impl SessionLog {
             line.timestamp_ns.to_string(),
             line.timestamp_rfc3339.to_string(),
             line.monotonic_ns.to_string(),
-            serde_json::to_value(line.source)?
-                .as_str()
-                .expect("Source serializes to a string")
-                .to_string(),
         ];
         row.extend(line.applied.iter().map(|v| format!("{v:.4}")));
         row.extend(line.target_logical.iter().map(|v| format!("{v:.4}")));
+        row.extend(line.owners.iter().map(|owner| match owner {
+            Some(source) => source.name().to_string(),
+            None => String::new(),
+        }));
         self.frames_csv.write_record(row)?;
         self.frames_csv.flush()?;
         Ok(())

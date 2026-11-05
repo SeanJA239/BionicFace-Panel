@@ -52,6 +52,12 @@ fn set_all_targets(service: Service<'_>, logical_values: Vec<f32>) -> CommandRes
         .map_err(to_command_error)
 }
 
+/// Releases the manual override on one motor, or on all motors when `motor_id` is null.
+#[tauri::command]
+fn release_manual(service: Service<'_>, motor_id: Option<usize>) -> CommandResult<RuntimeState> {
+    service.release_manual(motor_id).map_err(to_command_error)
+}
+
 #[tauri::command]
 fn center_all(service: Service<'_>) -> CommandResult<RuntimeState> {
     service.center_all().map_err(to_command_error)
@@ -124,6 +130,7 @@ fn main() {
             get_motor_channels,
             set_motor_target,
             set_all_targets,
+            release_manual,
             center_all,
             get_library,
             apply_pose,

@@ -99,15 +99,9 @@ name = "bionic-face-panel"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
- "csv",
- "serde",
- "serde_json",
- "sha2 0.11.1",
+ "face-control",
  "tauri",
  "tauri-build",
- "tempfile",
- "toml 1.2.0+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
 ]
@@ -807,6 +801,21 @@ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "face-control"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "csv",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "toml 1.2.0+spec-1.1.0",
+ "tracing",
 ]
 
 [[package]]

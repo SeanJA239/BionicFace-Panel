@@ -1,15 +1,8 @@
-mod config;
-mod control;
-mod library;
-mod protocol;
-mod session_log;
-
 use std::path::Path;
 
-use config::MotorChannel;
-use control::{ControlService, RuntimeState, TransportStatus};
-use library::LibrarySummary;
-use protocol::UdpControlFrame;
+use face_control::{
+    ControlService, LibrarySummary, MotorChannel, RuntimeState, TransportStatus, UdpControlFrame,
+};
 use tauri::{Manager, State};
 use tracing::info;
 
@@ -114,7 +107,7 @@ fn main() {
             let log_root = app.path().app_local_data_dir()?.join("logs");
             let config_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config");
             let config_path = config_dir.join("face.toml");
-            let config = config::load(&config_path)?;
+            let config = face_control::load_config(&config_path)?;
             info!(
                 "loaded {} (sha256 {}), logs under {}",
                 config_path.display(),

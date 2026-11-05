@@ -263,7 +263,7 @@ pub(crate) mod tests {
 
     #[test]
     fn repo_config_is_valid() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/face.toml");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/face.toml");
         load(&path).unwrap();
     }
 }

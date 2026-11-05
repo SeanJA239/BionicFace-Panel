@@ -206,7 +206,7 @@ applied = clamp(logical + offset, minApplied, maxApplied)
 
 ```bash
 npm run lint                                   # Biome（TS）
-cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 python3.11 -m venv .venv && .venv/bin/pip install --group dev   # 首次
 .venv/bin/ruff check raspi scripts && .venv/bin/ruff format --check raspi scripts && .venv/bin/pytest
 ```

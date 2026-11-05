@@ -1,0 +1,19 @@
+# Keyframe sequences for repeatable data collection, edited by hand.
+#
+# Each keyframe names a pose from poses.toml (or the built-in "neutral").
+# Playback interpolates linearly between keyframes, plays the whole list
+# `repeat` times (default 1), then holds the last keyframe. The first keyframe
+# must be at 0 s and times must strictly increase. Sequences that end on the
+# pose they start with loop cleanly.
+#
+# Example (save a pose named "smile" in the app first):
+#
+# [[sequences]]
+# name = "smile-cycle"
+# repeat = 5
+# keyframes = [
+#   { at = 0.0, pose = "neutral" },
+#   { at = 1.5, pose = "smile" },
+#   { at = 3.0, pose = "smile" },
+#   { at = 4.5, pose = "neutral" },
+# ]

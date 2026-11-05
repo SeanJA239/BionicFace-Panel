@@ -135,6 +135,21 @@ Pi -> PC: {"type": "welcome", "accepted": true, "configHash": "<face.toml 的 SH
 
 连接时上位机发送 `hello`，树莓派回复自己读到的 `face.toml` 的 SHA-256。两边哈希不一致时连接失败，避免两边按不同标定运行。修改配置后需要把文件同步到树莓派（例如 `git pull`），再重启两端。
 
+## 数据采集
+
+每次 Connect 开启一个日志会话，目录在应用本地数据目录下的 `logs/<会话 ID>/`（界面上 Log session 悬停可见完整路径）：
+
+- `session.json`：会话元数据（端点、配置哈希、开始时间）
+- `face.toml`：本次会话使用的标定快照
+- `frames.jsonl` / `frames.csv`：每帧的实际下发角度、目标逻辑值、控制来源（`manual` / `playback`）、墙钟时间戳和单调时钟（`monotonicNs`，从会话开始计时，不会回跳）
+- `events.jsonl`：应用姿态、回放开始 / 结束 / 中断、断开连接
+
+姿态与序列：
+
+- `config/poses.toml`：界面上「Save current pose」写入，只记录偏离中位的电机（按名字）
+- `config/sequences.toml`：手工编辑的关键帧序列，格式见文件内注释
+- 回放期间拖动滑条、应用姿态或 Center All 会立即停止回放
+
 ## 逻辑角度与物理角度
 
 在当前系统里有两层概念：
@@ -175,7 +190,11 @@ applied = clamp(logical + offset, minApplied, maxApplied)
 - [src-tauri/src/config.rs](src-tauri/src/config.rs)
   - Rust 读取与校验标定
 - [src-tauri/src/control.rs](src-tauri/src/control.rs)
-  - Rust 控制核心
+  - Rust 控制核心（插值、回放、心跳）
+- [src-tauri/src/session_log.rs](src-tauri/src/session_log.rs)
+  - 会话日志
+- [src-tauri/src/library.rs](src-tauri/src/library.rs)
+  - 姿态与序列
 - [src/App.tsx](src/App.tsx)
   - 前端控制台 UI
 - [docs/setup_guide_zh.md](docs/setup_guide_zh.md)

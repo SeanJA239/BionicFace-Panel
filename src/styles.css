@@ -377,3 +377,25 @@ h2 {
     grid-template-columns: 1fr;
   }
 }
+
+.library-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.library-row input {
+  flex: 1;
+}
+
+.library-row progress {
+  flex: 1;
+}
+
+.library-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}

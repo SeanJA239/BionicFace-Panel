@@ -1,114 +1,97 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { LibraryPanel } from "./LibraryPanel";
 import {
+  applyPose,
   centerAll,
   connectPi,
   disconnectPi,
   getLastFrame,
+  getLibrary,
   getMotorChannels,
   getRuntimeState,
-  getTransportStatus,
+  type LibrarySummary,
   type MotorChannel,
+  playSequence,
   type RuntimeState,
+  savePose,
   setMotorTarget,
+  stopPlayback,
   type UdpControlFrame,
 } from "./tauri";
 
 const DEFAULT_ENDPOINT = "192.168.1.50:6000";
-const MOTOR_COUNT = 32;
-
-function fallbackRuntime(): RuntimeState {
-  return {
-    endpoint: null,
-    heartbeatHz: 100,
-    disabledMotorIds: [30, 31],
-    targetLogical: Array(MOTOR_COUNT).fill(0),
-    targetApplied: Array(MOTOR_COUNT).fill(0),
-    currentApplied: Array(MOTOR_COUNT).fill(0),
-  };
-}
+const POLL_INTERVAL_MS = 100;
 
 function App() {
   const [endpoint, setEndpoint] = useState(DEFAULT_ENDPOINT);
   const [channels, setChannels] = useState<MotorChannel[]>([]);
-  const [runtime, setRuntime] = useState<RuntimeState>(fallbackRuntime);
+  const [runtime, setRuntime] = useState<RuntimeState | null>(null);
+  const [library, setLibrary] = useState<LibrarySummary | null>(null);
   const [lastFrame, setLastFrame] = useState<UdpControlFrame | null>(null);
   const [status, setStatus] = useState("Loading config...");
-  const [connected, setConnected] = useState(false);
 
-  useEffect(() => {
-    async function bootstrap() {
-      try {
-        const [motorChannels, runtimeState, transportStatus] = await Promise.all([
-          getMotorChannels(),
-          getRuntimeState(),
-          getTransportStatus(),
-        ]);
-        setChannels(motorChannels);
-        setRuntime(runtimeState);
-        setConnected(transportStatus.connected);
-        if (transportStatus.endpoint) {
-          setEndpoint(transportStatus.endpoint);
-        }
-        setStatus("Config loaded");
-      } catch (error) {
-        setStatus(String(error));
-      }
+  /** Runs a backend call, reporting failures in the status line. */
+  const run = useCallback(async (action: () => Promise<void>, done?: string) => {
+    try {
+      await action();
+      if (done) setStatus(done);
+    } catch (error) {
+      setStatus(String(error));
     }
-
-    bootstrap();
   }, []);
 
-  async function refreshLastFrame() {
-    try {
-      setLastFrame(await getLastFrame());
-    } catch (error) {
-      setStatus(String(error));
-    }
-  }
+  const reloadLibrary = useCallback(
+    () => run(async () => setLibrary(await getLibrary()), "Library loaded"),
+    [run],
+  );
 
-  async function handleConnect() {
-    try {
-      const result = await connectPi(endpoint);
-      setConnected(result.connected);
-      setStatus(`UDP executor connected: ${result.endpoint}`);
-    } catch (error) {
-      setStatus(String(error));
-    }
-  }
+  useEffect(() => {
+    run(async () => {
+      const [motorChannels, runtimeState] = await Promise.all([
+        getMotorChannels(),
+        getRuntimeState(),
+      ]);
+      setChannels(motorChannels);
+      setRuntime(runtimeState);
+      if (runtimeState.endpoint) setEndpoint(runtimeState.endpoint);
+      setLibrary(await getLibrary());
+    }, "Config loaded");
+  }, [run]);
 
-  async function handleDisconnect() {
-    try {
+  const connected = Boolean(runtime?.endpoint);
+  useEffect(() => {
+    if (!connected) return;
+    const timer = setInterval(() => {
+      run(async () => {
+        const [state, frame] = await Promise.all([getRuntimeState(), getLastFrame()]);
+        setRuntime(state);
+        setLastFrame(frame);
+      });
+    }, POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [connected, run]);
+
+  const handleConnect = () =>
+    run(async () => {
+      await connectPi(endpoint);
+      setRuntime(await getRuntimeState());
+    }, `Connected to ${endpoint}`);
+
+  const handleDisconnect = () =>
+    run(async () => {
       await disconnectPi();
-      setConnected(false);
-      setStatus("UDP executor disconnected");
-    } catch (error) {
-      setStatus(String(error));
-    }
-  }
+      setRuntime(await getRuntimeState());
+    }, "Disconnected");
 
-  async function handleCenterAll() {
-    try {
-      const next = await centerAll();
-      setRuntime(next);
-      setStatus("All motor targets reset to neutral");
-    } catch (error) {
-      setStatus(String(error));
-    }
-  }
+  const handleSliderChange = (motorId: number, value: number) =>
+    run(async () => setRuntime(await setMotorTarget(motorId, value)));
 
-  async function handleSliderChange(motorId: number, value: number) {
-    setRuntime((current) => {
-      const next = { ...current, targetLogical: [...current.targetLogical] };
-      next.targetLogical[motorId] = value;
-      return next;
-    });
-
-    try {
-      const next = await setMotorTarget(motorId, value);
-      setRuntime(next);
-    } catch (error) {
-      setStatus(String(error));
-    }
+  if (!runtime) {
+    return (
+      <main className="app-shell">
+        <p className="status-line muted">{status}</p>
+      </main>
+    );
   }
 
   return (
@@ -118,9 +101,8 @@ function App() {
           <p className="eyebrow">BionicFace Calibration Console</p>
           <h1>32-channel direct motor control panel</h1>
           <p className="lede">
-            React slider values are sent through Tauri invoke. Rust performs offset compensation,
-            logical clamp, 100Hz interpolation, and UDP JSON dispatch to the Raspberry Pi dumb
-            executor.
+            Rust applies offset compensation, logical clamp and 100Hz interpolation, then sends UDP
+            JSON to the Raspberry Pi executor. Every connection is logged as its own session.
           </p>
         </div>
         <div className="hero-actions">
@@ -135,11 +117,19 @@ function App() {
             <button type="button" className="secondary" onClick={handleDisconnect}>
               Disconnect
             </button>
-            <button type="button" className="secondary" onClick={handleCenterAll}>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() =>
+                run(async () => setRuntime(await centerAll()), "All motor targets reset to neutral")
+              }
+            >
               Center All
             </button>
           </div>
-          <p className="status-line">{connected ? "Transport: connected" : "Transport: idle"}</p>
+          <p className="status-line">
+            {connected ? `Transport: connected (${runtime.source})` : "Transport: idle"}
+          </p>
           <p className="status-line muted">{status}</p>
         </div>
       </section>
@@ -158,8 +148,8 @@ function App() {
 
           <div className="slider-stack calibration-grid">
             {channels.map((channel) => {
-              const logicalValue = runtime.targetLogical[channel.id] ?? channel.neutralLogical;
-              const appliedValue = runtime.currentApplied[channel.id] ?? channel.neutralApplied;
+              const logicalValue = runtime.targetLogical[channel.id];
+              const appliedValue = runtime.currentApplied[channel.id];
 
               return (
                 <label
@@ -174,9 +164,7 @@ function App() {
                       board {channel.board} / ch {channel.channel} / offset{" "}
                       {channel.offset.toFixed(1)}
                     </span>
-                    {!channel.enabled ? (
-                      <span className="channel-badge">disabled for current neck redesign</span>
-                    ) : null}
+                    {!channel.enabled ? <span className="channel-badge">disabled</span> : null}
                   </div>
                   <input
                     type="range"
@@ -197,15 +185,28 @@ function App() {
           </div>
         </article>
 
+        <LibraryPanel
+          library={library}
+          runtime={runtime}
+          onReload={reloadLibrary}
+          onApplyPose={(name) =>
+            run(async () => setRuntime(await applyPose(name)), `Applied pose ${name}`)
+          }
+          onSavePose={(name) =>
+            run(async () => setLibrary(await savePose(name)), `Saved pose ${name.trim()}`)
+          }
+          onPlay={(name) =>
+            run(async () => setRuntime(await playSequence(name)), `Playing ${name}`)
+          }
+          onStop={() => run(async () => setRuntime(await stopPlayback()), "Playback stopped")}
+        />
+
         <article className="panel">
           <div className="panel-header">
             <div>
               <p className="panel-kicker">Runtime</p>
               <h2>Transport and frame monitor</h2>
             </div>
-            <button type="button" className="secondary" onClick={refreshLastFrame}>
-              Refresh Frame
-            </button>
           </div>
 
           <div className="runtime-grid">
@@ -220,6 +221,10 @@ function App() {
             <div className="readout-chip">
               <span>Endpoint</span>
               <strong>{runtime.endpoint ?? "Not set"}</strong>
+            </div>
+            <div className="readout-chip" title={runtime.session?.dir}>
+              <span>Log session</span>
+              <strong>{runtime.session?.id ?? "None"}</strong>
             </div>
           </div>
 

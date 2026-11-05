@@ -22,10 +22,26 @@ export type TransportStatus = {
   heartbeatHz: number;
 };
 
+export type Source = "manual" | "playback";
+
+export type PlaybackStatus = {
+  sequence: string;
+  elapsedS: number;
+  durationS: number;
+};
+
+export type SessionInfo = {
+  id: string;
+  dir: string;
+};
+
 export type RuntimeState = {
   endpoint: string | null;
   heartbeatHz: number;
   disabledMotorIds: number[];
+  source: Source;
+  playback: PlaybackStatus | null;
+  session: SessionInfo | null;
   targetLogical: number[];
   targetApplied: number[];
   currentApplied: number[];
@@ -35,8 +51,13 @@ export type UdpControlFrame = {
   frameId: number;
   timestampNs: number;
   timestampRfc3339: string;
-  source: string;
+  source: Source;
   angles: number[];
+};
+
+export type LibrarySummary = {
+  poses: string[];
+  sequences: { name: string; repeat: number; durationS: number }[];
 };
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -82,4 +103,24 @@ export async function getRuntimeState(): Promise<RuntimeState> {
 
 export async function getLastFrame(): Promise<UdpControlFrame | null> {
   return safeInvoke("get_last_frame");
+}
+
+export async function getLibrary(): Promise<LibrarySummary> {
+  return safeInvoke("get_library");
+}
+
+export async function applyPose(name: string): Promise<RuntimeState> {
+  return safeInvoke("apply_pose", { name });
+}
+
+export async function savePose(name: string): Promise<LibrarySummary> {
+  return safeInvoke("save_pose", { name });
+}
+
+export async function playSequence(name: string): Promise<RuntimeState> {
+  return safeInvoke("play_sequence", { name });
+}
+
+export async function stopPlayback(): Promise<RuntimeState> {
+  return safeInvoke("stop_playback");
 }

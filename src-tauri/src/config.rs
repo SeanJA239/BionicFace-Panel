@@ -49,6 +49,8 @@ pub struct FaceConfig {
     pub channels: Vec<MotorChannel>,
     /// SHA-256 of the file bytes; the Pi reports the same hash in its handshake.
     pub sha256: String,
+    /// The file as loaded, snapshotted into every log session.
+    pub text: String,
 }
 
 #[derive(Deserialize)]
@@ -90,14 +92,18 @@ fn enabled_by_default() -> bool {
 pub fn load(path: &Path) -> Result<FaceConfig> {
     let raw =
         std::fs::read(path).with_context(|| format!("failed to read config {}", path.display()))?;
-    let text = std::str::from_utf8(&raw)
-        .with_context(|| format!("config {} is not UTF-8", path.display()))?;
-    let channels = parse(text).with_context(|| format!("invalid config {}", path.display()))?;
     let sha256 = Sha256::digest(&raw)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    Ok(FaceConfig { channels, sha256 })
+    let text = String::from_utf8(raw)
+        .with_context(|| format!("config {} is not UTF-8", path.display()))?;
+    let channels = parse(&text).with_context(|| format!("invalid config {}", path.display()))?;
+    Ok(FaceConfig {
+        channels,
+        sha256,
+        text,
+    })
 }
 
 fn parse(text: &str) -> Result<Vec<MotorChannel>> {

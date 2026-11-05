@@ -30,7 +30,6 @@ logs/
 *.log
 *.out
 *.err
-error.txt
 
 # Environment / local overrides
 .env

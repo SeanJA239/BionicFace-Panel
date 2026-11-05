@@ -1,9 +1,12 @@
+mod config;
 mod control;
 
 use std::path::Path;
 
-use control::{ControlService, MotorChannel, RuntimeState, TransportStatus, UdpControlFrame};
+use config::MotorChannel;
+use control::{ControlService, RuntimeState, TransportStatus, UdpControlFrame};
 use tauri::{Manager, State};
+use tracing::info;
 
 type Service<'a> = State<'a, ControlService>;
 
@@ -11,7 +14,8 @@ fn to_command_error(err: anyhow::Error) -> String {
     format!("{err:#}")
 }
 
-#[tauri::command]
+// Runs off the main thread: the handshake blocks for up to a second.
+#[tauri::command(async)]
 fn connect_pi(service: Service<'_>, endpoint: String) -> Result<TransportStatus, String> {
     service.connect(&endpoint).map_err(to_command_error)
 }
@@ -77,8 +81,14 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             let log_dir = app.path().app_local_data_dir()?.join("logs");
-            let app_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-            app.manage(ControlService::new(&log_dir, app_dir)?);
+            let config_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/face.toml");
+            let config = config::load(&config_path)?;
+            info!(
+                "loaded {} (sha256 {})",
+                config_path.display(),
+                &config.sha256[..12]
+            );
+            app.manage(ControlService::new(&log_dir, config)?);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

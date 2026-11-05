@@ -6,56 +6,16 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-const MOTOR_COUNT: usize = 32;
+use crate::config::{FaceConfig, MotorChannel, MOTOR_COUNT};
+
 const HEARTBEAT_HZ: u64 = 100;
 const MAX_STEP_PER_TICK_DEG: f32 = 2.0;
-const CONFIG_PATH: &str = "config/motor_config.json";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MotorChannel {
-    pub id: usize,
-    pub name: String,
-    pub board: usize,
-    pub channel: usize,
-    pub board_address: u16,
-    pub min_applied: f32,
-    pub max_applied: f32,
-    pub offset: f32,
-    pub min_logical: f32,
-    pub max_logical: f32,
-    pub neutral_applied: f32,
-    pub neutral_logical: f32,
-    pub enabled: bool,
-}
-
-impl MotorChannel {
-    fn logical_to_applied(&self, logical: f32) -> f32 {
-        if !self.enabled {
-            return self.neutral_applied;
-        }
-        (self.normalized_logical(logical) + self.offset).clamp(self.min_applied, self.max_applied)
-    }
-
-    fn normalized_logical(&self, logical: f32) -> f32 {
-        if !self.enabled {
-            self.neutral_logical
-        } else {
-            logical.clamp(self.min_logical, self.max_logical)
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ConfigFile {
-    channels: Vec<MotorChannel>,
-}
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,7 +29,7 @@ pub struct RuntimeState {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(tag = "type", rename = "frame", rename_all = "camelCase")]
 pub struct UdpControlFrame {
     pub frame_id: u64,
     pub timestamp_ns: u128,
@@ -228,22 +188,30 @@ impl InnerState {
 
 pub struct ControlService {
     state: Arc<Mutex<InnerState>>,
+    /// Shared with the heartbeat thread: the Pi only accepts frames from the
+    /// address that completed the handshake.
+    socket: Arc<UdpSocket>,
+    config_sha256: String,
 }
 
 impl ControlService {
-    pub fn new(log_dir: &Path, app_dir: &Path) -> Result<Self> {
+    pub fn new(log_dir: &Path, config: FaceConfig) -> Result<Self> {
         let logger = FrameLogger::new(log_dir)?;
-        let channels = normalize_channels(load_config(app_dir)?.channels)?;
-        let socket = UdpSocket::bind("0.0.0.0:0").context("failed to bind UDP socket")?;
-        let state = Arc::new(Mutex::new(InnerState::new(channels)));
+        let socket = Arc::new(UdpSocket::bind("0.0.0.0:0").context("failed to bind UDP socket")?);
+        let state = Arc::new(Mutex::new(InnerState::new(config.channels)));
 
         let loop_state = Arc::clone(&state);
+        let loop_socket = Arc::clone(&socket);
         thread::Builder::new()
             .name("udp-heartbeat".into())
-            .spawn(move || run_heartbeat(&loop_state, &socket, logger))
+            .spawn(move || run_heartbeat(&loop_state, &loop_socket, logger))
             .context("failed to spawn heartbeat thread")?;
 
-        Ok(Self { state })
+        Ok(Self {
+            state,
+            socket,
+            config_sha256: config.sha256,
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, InnerState> {
@@ -254,6 +222,7 @@ impl ControlService {
         let endpoint: SocketAddr = endpoint
             .parse()
             .with_context(|| format!("invalid UDP endpoint: {endpoint}"))?;
+        handshake(&self.socket, endpoint, &self.config_sha256)?;
         let mut state = self.lock();
         state.endpoint = Some(endpoint);
         info!("UDP executor connected to {endpoint}");
@@ -308,39 +277,56 @@ impl ControlService {
     }
 }
 
-fn load_config(app_dir: &Path) -> Result<ConfigFile> {
-    let config_path = app_dir.join(CONFIG_PATH);
-    let raw = std::fs::read_to_string(&config_path)
-        .with_context(|| format!("failed to read motor config {}", config_path.display()))?;
-    serde_json::from_str::<ConfigFile>(&raw)
-        .with_context(|| format!("failed to parse motor config {}", config_path.display()))
+#[derive(Deserialize)]
+#[serde(tag = "type", rename = "welcome", rename_all = "camelCase")]
+struct Welcome {
+    accepted: bool,
+    config_hash: String,
 }
 
-fn normalize_channels(channels: Vec<MotorChannel>) -> Result<Vec<MotorChannel>> {
-    if channels.len() != MOTOR_COUNT {
-        bail!("motor config must contain exactly {MOTOR_COUNT} channels");
-    }
+/// Claims the Pi's session and checks both sides loaded the same `face.toml`.
+fn handshake(socket: &UdpSocket, endpoint: SocketAddr, local_hash: &str) -> Result<()> {
+    socket
+        .send_to(br#"{"type":"hello"}"#, endpoint)
+        .with_context(|| format!("failed to send hello to {endpoint}"))?;
 
-    let mut slots = vec![None; MOTOR_COUNT];
-    for channel in channels {
-        let id = channel.id;
-        if id >= MOTOR_COUNT {
-            bail!("channel id {id} out of range");
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let mut buf = [0u8; 1024];
+    let len = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        ensure!(
+            !remaining.is_zero(),
+            "no reply from {endpoint} within {HANDSHAKE_TIMEOUT:?}; is servo_server.py running?"
+        );
+        socket.set_read_timeout(Some(remaining))?;
+        match socket.recv_from(&mut buf) {
+            Ok((len, from)) if from == endpoint => break len,
+            Ok(_) => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue
+            }
+            Err(error) => return Err(error).context(format!("handshake with {endpoint} failed")),
         }
-        if channel.min_applied > channel.max_applied {
-            bail!("channel {id} has inverted applied range");
-        }
-        if channel.min_logical > channel.max_logical {
-            bail!("channel {id} has inverted logical range");
-        }
-        if slots[id].is_some() {
-            bail!("duplicate channel id {id}");
-        }
-        slots[id] = Some(channel);
-    }
+    };
 
-    // 32 unique in-range ids fill every slot, so this cannot fail.
-    Ok(slots.into_iter().map(Option::unwrap).collect())
+    let welcome: Welcome = serde_json::from_slice(&buf[..len])
+        .with_context(|| format!("unexpected handshake reply from {endpoint}"))?;
+    ensure!(
+        welcome.accepted,
+        "{endpoint} is being driven by another host; stop it or wait for its watchdog"
+    );
+    ensure!(
+        welcome.config_hash == local_hash,
+        "config/face.toml differs between this PC ({}) and the Pi ({}); sync the file and restart both",
+        &local_hash[..12],
+        welcome.config_hash.get(..12).unwrap_or(&welcome.config_hash)
+    );
+    Ok(())
 }
 
 fn build_frame(
@@ -415,74 +401,10 @@ fn run_heartbeat(state: &Mutex<InnerState>, socket: &UdpSocket, mut logger: Fram
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn channel(id: usize) -> MotorChannel {
-        MotorChannel {
-            id,
-            name: format!("motor_{id:02}"),
-            board: id / 16,
-            channel: id % 16,
-            board_address: 0x40,
-            min_applied: 60.0,
-            max_applied: 120.0,
-            offset: 5.0,
-            min_logical: 55.0,
-            max_logical: 115.0,
-            neutral_applied: 90.0,
-            neutral_logical: 85.0,
-            enabled: true,
-        }
-    }
+    use crate::config::tests::channel;
 
     fn channels() -> Vec<MotorChannel> {
         (0..MOTOR_COUNT).map(channel).collect()
-    }
-
-    #[test]
-    fn logical_to_applied_adds_offset_within_limits() {
-        let ch = channel(0);
-        assert_eq!(ch.logical_to_applied(85.0), 90.0);
-        assert_eq!(ch.logical_to_applied(0.0), 60.0);
-        assert_eq!(ch.logical_to_applied(500.0), 120.0);
-    }
-
-    #[test]
-    fn disabled_channel_holds_neutral() {
-        let ch = MotorChannel {
-            enabled: false,
-            ..channel(30)
-        };
-        assert_eq!(ch.logical_to_applied(110.0), 90.0);
-        assert_eq!(ch.normalized_logical(110.0), 85.0);
-    }
-
-    #[test]
-    fn normalize_channels_orders_by_id() {
-        let mut shuffled = channels();
-        shuffled.reverse();
-        let ids: Vec<usize> = normalize_channels(shuffled)
-            .unwrap()
-            .iter()
-            .map(|c| c.id)
-            .collect();
-        assert_eq!(ids, (0..MOTOR_COUNT).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn normalize_channels_rejects_invalid_configs() {
-        let mut duplicate = channels();
-        duplicate[1].id = 0;
-        assert!(normalize_channels(duplicate).is_err());
-
-        let mut inverted = channels();
-        inverted[3].min_applied = 200.0;
-        assert!(normalize_channels(inverted).is_err());
-
-        let mut out_of_range = channels();
-        out_of_range[31].id = 32;
-        assert!(normalize_channels(out_of_range).is_err());
-
-        assert!(normalize_channels(channels()[..31].to_vec()).is_err());
     }
 
     #[test]
@@ -520,5 +442,73 @@ mod tests {
     fn set_target_rejects_unknown_motor() {
         let mut state = InnerState::new(channels());
         assert!(state.set_target(MOTOR_COUNT, 90.0).is_err());
+    }
+
+    /// Binds a fake Pi that answers one hello with `reply` (if any).
+    fn fake_pi(reply: Option<&'static str>) -> SocketAddr {
+        let pi = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = pi.local_addr().unwrap();
+        thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            let (len, from) = pi.recv_from(&mut buf).unwrap();
+            assert_eq!(&buf[..len], br#"{"type":"hello"}"#);
+            if let Some(reply) = reply {
+                pi.send_to(reply.as_bytes(), from).unwrap();
+            }
+        });
+        addr
+    }
+
+    fn host() -> UdpSocket {
+        UdpSocket::bind("127.0.0.1:0").unwrap()
+    }
+
+    const HASH: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn handshake_accepts_matching_config() {
+        let pi = fake_pi(Some(
+            r#"{"type":"welcome","accepted":true,"configHash":"0123456789abcdef0123456789abcdef"}"#,
+        ));
+        handshake(&host(), pi, HASH).unwrap();
+    }
+
+    #[test]
+    fn handshake_rejects_config_mismatch() {
+        let pi = fake_pi(Some(
+            r#"{"type":"welcome","accepted":true,"configHash":"ffffffffffffffffffff"}"#,
+        ));
+        let error = handshake(&host(), pi, HASH).unwrap_err().to_string();
+        assert!(error.contains("differs"), "{error}");
+    }
+
+    #[test]
+    fn handshake_rejects_busy_pi() {
+        let pi = fake_pi(Some(
+            r#"{"type":"welcome","accepted":false,"configHash":"0123456789abcdef0123456789abcdef"}"#,
+        ));
+        let error = handshake(&host(), pi, HASH).unwrap_err().to_string();
+        assert!(error.contains("another host"), "{error}");
+    }
+
+    #[test]
+    fn handshake_times_out_without_reply() {
+        let error = handshake(&host(), fake_pi(None), HASH)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no reply"), "{error}");
+    }
+
+    #[test]
+    fn frames_are_tagged_for_the_pi() {
+        let frame = build_frame(
+            1,
+            "udp-heartbeat",
+            vec![90.0; MOTOR_COUNT],
+            SystemTime::now(),
+        );
+        let json = serde_json::to_value(frame.unwrap()).unwrap();
+        assert_eq!(json["type"], "frame");
+        assert_eq!(json["frameId"], 1);
     }
 }

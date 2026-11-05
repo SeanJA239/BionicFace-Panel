@@ -58,9 +58,9 @@
 作用：
 
 - 监听 UDP 端口
-- 解析包含 `angles` 数组的 JSON
-- 直接将角度写入 PCA9685
-- 看门狗：超过 `WATCHDOG_TIMEOUT_S`（默认 0.5 秒）未收到合法帧时关闭所有 PWM 输出，退出时同样释放
+- 握手：回复配置哈希；同一时间只接受一台上位机（会话），其他来源的帧被丢弃
+- 解析包含 `angles` 数组的 JSON，直接将角度写入 PCA9685
+- 看门狗：超过 `watchdog_timeout_s`（默认 0.5 秒）未收到合法帧时关闭所有 PWM 输出，退出时同样释放
 
 树莓派不负责：
 
@@ -98,10 +98,18 @@ React Slider -> Tauri invoke -> Rust ControlService
 Rust -> UDP JSON -> Raspberry Pi
 ```
 
+连接时先握手，之后只有完成握手的地址发送的帧会被执行：
+
+```text
+PC -> Pi: {"type": "hello"}
+Pi -> PC: {"type": "welcome", "accepted": true, "configHash": "<face.toml 的 SHA-256>"}
+```
+
 典型数据帧结构：
 
 ```json
 {
+  "type": "frame",
   "frameId": 123,
   "timestampNs": 1742600000000000000,
   "timestampRfc3339": "2026-03-21T12:00:00.000000Z",
@@ -118,41 +126,14 @@ Rust -> UDP JSON -> Raspberry Pi
 
 ## 配置机制
 
-唯一真实标定源是：
+唯一标定源是 [config/face.toml](config/face.toml)，上位机（Rust）和树莓派（Python）直接读取同一个文件：
 
-- [raspi/config.py](raspi/config.py)
+- 全局：`udp_port`、`board_addresses`、`actuation_range`、`watchdog_timeout_s`
+- 每个电机一个 `[[motors]]`：`id`、`name`、`board`、`channel`、`limits`，可选 `offset`（默认 0）和 `enabled`（默认 true）
 
-这个文件当前定义：
+两边启动时都会校验：32 个电机 id 不重复、限位在 `0..actuation_range` 内、板号存在、输出通道不冲突。
 
-- `BOARD_ADDRESSES`
-- `UDP_PORT`
-- `MOTOR_NAMES`
-- `DISABLED_MOTORS`
-- `MOTOR_MAP`
-- `MOTOR_LIMITS`
-- `MOTOR_OFFSET`
-- `ACTUATION_RANGE`
-- `WATCHDOG_TIMEOUT_S`
-
-### 配置导出流程
-
-Rust 不直接解析 Python。
-
-所以我们通过导出脚本把 `config.py` 转成 JSON：
-
-- [raspi/export_config_json.py](raspi/export_config_json.py)
-
-执行：
-
-```bash
-python3 raspi/export_config_json.py
-```
-
-导出结果：
-
-- [src-tauri/config/motor_config.json](src-tauri/config/motor_config.json)
-
-Rust 启动时读取这份 JSON。
+连接时上位机发送 `hello`，树莓派回复自己读到的 `face.toml` 的 SHA-256。两边哈希不一致时连接失败，避免两边按不同标定运行。修改配置后需要把文件同步到树莓派（例如 `git pull`），再重启两端。
 
 ## 逻辑角度与物理角度
 
@@ -187,12 +168,12 @@ applied = clamp(logical + offset, minApplied, maxApplied)
 
 ## 关键文件总览
 
-- [raspi/config.py](raspi/config.py)
+- [config/face.toml](config/face.toml)
   - 硬件标定源
-- [raspi/export_config_json.py](raspi/export_config_json.py)
-  - Python 配置导出到 Rust JSON
 - [raspi/servo_server.py](raspi/servo_server.py)
-  - 树莓派 UDP 执行器
+  - 树莓派 UDP 执行器（[protocol.py](raspi/protocol.py) 负责消息与会话）
+- [src-tauri/src/config.rs](src-tauri/src/config.rs)
+  - Rust 读取与校验标定
 - [src-tauri/src/control.rs](src-tauri/src/control.rs)
   - Rust 控制核心
 - [src/App.tsx](src/App.tsx)
@@ -207,18 +188,17 @@ applied = clamp(logical + offset, minApplied, maxApplied)
 ```bash
 npm run lint                                   # Biome（TS）
 cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-python3 -m venv .venv && .venv/bin/pip install --group dev   # 首次
+python3.11 -m venv .venv && .venv/bin/pip install --group dev   # 首次
 .venv/bin/ruff check raspi scripts && .venv/bin/ruff format --check raspi scripts && .venv/bin/pytest
 ```
 
 ## 当前建议工作流
 
-1. 修改 [raspi/config.py](raspi/config.py)
-2. 运行 `python3 raspi/export_config_json.py`
-3. 启动树莓派执行器
-4. 启动 `npm run tauri dev`
-5. 在 UI 中连接 `<pi-ip>:6000`
-6. 开始单通道或多通道校准
+1. 修改 [config/face.toml](config/face.toml)，同步到树莓派
+2. 启动树莓派执行器（Python 3.11+）
+3. 启动 `npm run tauri dev`
+4. 在 UI 中连接 `<pi-ip>:6000`
+5. 开始单通道或多通道校准
 
 ## 当前边界
 

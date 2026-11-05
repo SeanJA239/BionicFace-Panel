@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.util
 import logging
 import os
 import signal
@@ -9,75 +8,53 @@ import time
 from pathlib import Path
 from typing import Any
 
+import face_config
 from adafruit_servokit import ServoKit
-from protocol import Watchdog, parse_angles
+from face_config import PiConfig
+from protocol import Frame, Hello, Session, Watchdog, parse_message, welcome
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 LOGGER = logging.getLogger("udp-servo-executor")
 
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().with_name("config.py")
-DEFAULT_BOARD_ADDRESSES = [0x40, 0x41]
-DEFAULT_UDP_PORT = 6000
-DEFAULT_WATCHDOG_TIMEOUT_S = 0.5
 
-
-def load_module(path: Path):
-    spec = importlib.util.spec_from_file_location("raspi_config", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Unable to load config from {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def build_kits(module) -> dict[int, ServoKit]:
-    board_addresses = list(getattr(module, "BOARD_ADDRESSES", DEFAULT_BOARD_ADDRESSES))
-    actuation_range = module.ACTUATION_RANGE
-    motor_map = module.MOTOR_MAP
-
-    for motor_id, (lower, upper) in module.MOTOR_LIMITS.items():
-        if not 0 <= lower <= upper <= actuation_range:
-            raise ValueError(
-                f"motor {motor_id} limits ({lower}, {upper}) outside 0..{actuation_range}"
-            )
-
+def build_kits(config: PiConfig) -> dict[int, ServoKit]:
     kits = {
         index: ServoKit(channels=16, address=address, frequency=50)
-        for index, address in enumerate(board_addresses)
+        for index, address in enumerate(config.board_addresses)
     }
-
-    for board, channel in motor_map.values():
-        kits[board].servo[channel].actuation_range = actuation_range
-
+    for board, channel in config.motor_map:
+        kits[board].servo[channel].actuation_range = config.actuation_range
     return kits
 
 
-def apply_angles(
-    kits: dict[int, ServoKit], motor_map: dict[int, tuple[int, int]], angles: list[float]
-) -> None:
-    for motor_id, angle in enumerate(angles):
-        board, channel = motor_map[motor_id]
+def apply_angles(kits: dict[int, ServoKit], config: PiConfig, angles: list[float]) -> None:
+    for (board, channel), angle in zip(config.motor_map, angles, strict=True):
         kits[board].servo[channel].angle = angle
 
 
-def release_all(kits: dict[int, ServoKit], motor_map: dict[int, tuple[int, int]]) -> None:
+def release_all(kits: dict[int, ServoKit], config: PiConfig) -> None:
     """Stop PWM output so servos go limp instead of holding a stale pose."""
-    for board, channel in motor_map.values():
+    for board, channel in config.motor_map:
         kits[board].servo[channel].angle = None
 
 
 def main() -> None:
-    config_path = Path(os.environ.get("BIONIC_FACE_CONFIG", DEFAULT_CONFIG_PATH)).resolve()
-    module = load_module(config_path)
-    kits = build_kits(module)
-    motor_map = module.MOTOR_MAP
-    udp_port = int(getattr(module, "UDP_PORT", DEFAULT_UDP_PORT))
-    watchdog = Watchdog(float(getattr(module, "WATCHDOG_TIMEOUT_S", DEFAULT_WATCHDOG_TIMEOUT_S)))
+    config_path = Path(os.environ.get("BIONIC_FACE_CONFIG", face_config.DEFAULT_PATH)).resolve()
+    config = face_config.load(config_path)
+    kits = build_kits(config)
+    session = Session(config.watchdog_timeout_s)
+    watchdog = Watchdog(config.watchdog_timeout_s)
 
     server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    server.bind(("0.0.0.0", udp_port))
+    server.bind(("0.0.0.0", config.udp_port))
     server.settimeout(0.05)
-    LOGGER.info("UDP executor listening on 0.0.0.0:%s (watchdog %.2fs)", udp_port, watchdog.timeout)
+    LOGGER.info(
+        "UDP executor listening on 0.0.0.0:%s (config %s sha256 %s, watchdog %.2fs)",
+        config.udp_port,
+        config_path,
+        config.sha256[:12],
+        config.watchdog_timeout_s,
+    )
 
     stop = False
 
@@ -89,27 +66,49 @@ def main() -> None:
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
 
+    rejected_hosts: set[tuple[str, int]] = set()
     try:
         while not stop:
             try:
-                packet, _addr = server.recvfrom(65535)
-            except socket.timeout:
+                packet, addr = server.recvfrom(65535)
+            except TimeoutError:
                 packet = None
 
             now = time.monotonic()
             if packet is not None:
                 try:
-                    apply_angles(kits, motor_map, parse_angles(packet))
+                    message = parse_message(packet)
                 except ValueError as exc:
-                    LOGGER.warning("Skipping invalid packet: %s", exc)
-                else:
-                    watchdog.feed(now)
+                    LOGGER.warning("Skipping invalid packet from %s: %s", addr, exc)
+                    message = None
+
+                if isinstance(message, Hello):
+                    accepted = session.hello(addr, now)
+                    server.sendto(welcome(accepted, config.sha256), addr)
+                    if accepted:
+                        rejected_hosts.discard(addr)
+                        LOGGER.info("Host %s claimed the session", addr)
+                    else:
+                        LOGGER.warning("Refused %s: session held by %s", addr, session.owner)
+                elif isinstance(message, Frame):
+                    if session.accepts_frame(addr, now):
+                        try:
+                            apply_angles(kits, config, message.angles)
+                        except ValueError as exc:
+                            LOGGER.warning("Skipping frame: %s", exc)
+                        else:
+                            watchdog.feed(now)
+                    elif addr not in rejected_hosts:
+                        rejected_hosts.add(addr)
+                        LOGGER.warning("Ignoring frames from %s: send hello first", addr)
 
             if watchdog.check(now):
-                LOGGER.warning("No valid frame for %.2fs, releasing all servos", watchdog.timeout)
-                release_all(kits, motor_map)
+                LOGGER.warning(
+                    "No valid frame for %.2fs, releasing all servos", config.watchdog_timeout_s
+                )
+                release_all(kits, config)
     finally:
-        release_all(kits, motor_map)
+        release_all(kits, config)
         server.close()
 
 

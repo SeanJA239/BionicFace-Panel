@@ -1,18 +1,42 @@
-"""UDP frame validation and link watchdog for the servo executor."""
+"""UDP message parsing, host session and link watchdog for the servo executor.
+
+PC -> Pi:  {"type": "hello"}
+           {"type": "frame", "frameId": ..., "angles": [32 numbers], ...}
+Pi -> PC:  {"type": "welcome", "accepted": bool, "configHash": "<sha256 of face.toml>"}
+"""
 
 from __future__ import annotations
 
 import json
 import math
+from dataclasses import dataclass
 
 MOTOR_COUNT = 32
 
+Address = tuple[str, int]
 
-def parse_angles(packet: bytes) -> list[float]:
-    """Return the 32 angles of a control frame, or raise ValueError."""
+
+@dataclass(frozen=True)
+class Hello:
+    pass
+
+
+@dataclass(frozen=True)
+class Frame:
+    angles: list[float]
+
+
+def parse_message(packet: bytes) -> Hello | Frame:
+    """Parse one datagram, or raise ValueError."""
     payload = json.loads(packet)
     if not isinstance(payload, dict):
-        raise ValueError("frame must be a JSON object")
+        raise ValueError("message must be a JSON object")
+    kind = payload.get("type")
+    if kind == "hello":
+        return Hello()
+    if kind != "frame":
+        raise ValueError(f"unknown message type {kind!r}")
+
     angles = payload.get("angles")
     if not isinstance(angles, list) or len(angles) != MOTOR_COUNT:
         raise ValueError(f"angles must be a list of {MOTOR_COUNT} numbers")
@@ -20,7 +44,40 @@ def parse_angles(packet: bytes) -> list[float]:
         isinstance(a, (int, float)) and not isinstance(a, bool) and math.isfinite(a) for a in angles
     ):
         raise ValueError("angles must be finite numbers")
-    return [float(a) for a in angles]
+    return Frame([float(a) for a in angles])
+
+
+def welcome(accepted: bool, config_hash: str) -> bytes:
+    return json.dumps({"type": "welcome", "accepted": accepted, "configHash": config_hash}).encode()
+
+
+class Session:
+    """Tracks the single host allowed to drive the servos.
+
+    A host claims the session with a hello. The claim is refused while another
+    host has sent a hello or a frame within `timeout` seconds.
+    """
+
+    def __init__(self, timeout: float) -> None:
+        self.timeout = timeout
+        self.owner: Address | None = None
+        self._last_seen = 0.0
+
+    def _active(self, now: float) -> bool:
+        return self.owner is not None and now - self._last_seen <= self.timeout
+
+    def hello(self, addr: Address, now: float) -> bool:
+        if self._active(now) and addr != self.owner:
+            return False
+        self.owner = addr
+        self._last_seen = now
+        return True
+
+    def accepts_frame(self, addr: Address, now: float) -> bool:
+        if addr != self.owner:
+            return False
+        self._last_seen = now
+        return True
 
 
 class Watchdog:

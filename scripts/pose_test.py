@@ -1,20 +1,13 @@
-import json
-import socket
-import time
+import sys
 
-sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+from pi_client import open_session, send_frame
+
+host = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
 angles = [90.0] * 32
 angles[14] = 100.0
 angles[17] = 40.0
 angles[19] = 40.0
 
-payload = {
-    "frameId": 2,
-    "timestampNs": time.time_ns(),
-    "timestampRfc3339": "",
-    "source": "udp_pose_test",
-    "angles": angles,
-}
-
-sock.sendto(json.dumps(payload).encode("utf-8"), ("127.0.0.1", 6000))
-print("sent udp pose frame to 127.0.0.1:6000")
+sock = open_session(host)
+send_frame(sock, host, angles)
+print(f"sent udp pose frame to {host}:6000")

@@ -2,10 +2,9 @@
 
 接下来你们实际使用时，建议固定成这条顺序：
 
-修改 config.py
-运行 python3 raspi/export_config_json.py
-启动树莓派 servo_server.py
-启动 npm run tauri dev
+1. 修改 `config/face.toml`，同步到树莓派（例如 `git pull`）
+2. 启动树莓派 `servo_server.py`
+3. 启动 `npm run tauri dev`
 
 ## 0. 当前版本说明
 
@@ -14,22 +13,14 @@
 - 前端：
   - 32 个滑条直控
 - 上位机 Rust：
-  - 读取由 `raspi/config.py` 导出的 JSON 配置
+  - 读取 `config/face.toml`
   - 执行 `clamp + offset`
   - 以 100Hz 插值并通过 UDP JSON 下发
 - 树莓派：
   - 作为极简 UDP 执行器
   - 不再负责限位与插值
 
-当前配置同步入口：
-
-```bash
-python3 raspi/export_config_json.py
-```
-
-该命令会将真实配置导出到：
-
-- `src-tauri/config/motor_config.json`
+上位机和树莓派读取同一个 `config/face.toml`。连接时两边比对文件的 SHA-256，不一致则拒绝连接。
 
 当前树莓派默认监听：
 
@@ -69,8 +60,7 @@ python3 raspi/export_config_json.py
 
 注意：
 
-- 当前项目以 `raspi/config.py` 为真实标定源
-- `python3 raspi/export_config_json.py` 会把其导出为 `src-tauri/config/motor_config.json`
+- 当前项目以 `config/face.toml` 为唯一标定源，上位机与树莓派直接读取
 - 当前上位机负责 `clamp + offset + interpolation`
 - 当前树莓派只负责执行最终角度数组
 
@@ -398,51 +388,27 @@ pip install adafruit-blinka
 
 ## 11. 树莓派配置文件说明
 
-本项目树莓派执行器默认读取：
+树莓派执行器默认读取仓库中的 `config/face.toml`（需要 Python 3.11+，使用标准库 `tomllib`）。
 
-- `raspi/config.py`
+结构示例：
 
-最少需要定义：
+```toml
+udp_port = 6000
+board_addresses = [0x40, 0x41]
+actuation_range = 360       # 所有通道共用的角度量程
+watchdog_timeout_s = 0.5    # 超时未收到合法帧则关闭所有 PWM
 
-```python
-MOTOR_MAP = {
-    0: (0, 0),
-    1: (0, 1),
-    2: (0, 2),
-    ...
-    31: (2, 5),
-}
+[[motors]]
+id = 0
+name = "eyebrow_right_inner"
+board = 0                   # board_addresses 的索引
+channel = 0                 # PCA9685 通道
+limits = [170, 210]         # 物理最终角度范围
+offset = 3                  # 零位补偿，可省略（默认 0）
+# enabled = false           # 可省略（默认 true）
 ```
 
-含义：
-
-- key：电机编号
-- value 第 1 项：板卡索引
-- value 第 2 项：PCA9685 channel
-
-当前上位机配置导出依赖的典型字段：
-
-```python
-BOARD_ADDRESSES = [0x40, 0x41]
-UDP_PORT = 6000
-
-MOTOR_LIMITS = {
-    0: (170, 210),
-    1: (10, 40),
-}
-
-MOTOR_OFFSET = {
-    0: 3,
-    1: 3,
-}
-```
-
-说明：
-
-- `BOARD_ADDRESSES`：PCA9685 地址列表
-- `UDP_PORT`：树莓派监听端口
-- `MOTOR_LIMITS`：物理最终角度范围
-- `MOTOR_OFFSET`：零位补偿
+必须恰好有 32 个 `[[motors]]`，id 为 0～31 且不重复。
 
 ## 12. 树莓派控制服务启动
 
@@ -456,14 +422,14 @@ python3 raspi/servo_server.py
 
 默认情况下：
 
-- 服务会读取 `raspi/config.py`
+- 服务会读取 `config/face.toml`
 - 初始化 PCA9685
 - 启动 UDP 执行器
 
 如果你想显式指定配置文件路径，可以设置环境变量：
 
 ```bash
-export BIONIC_FACE_CONFIG=/home/pi/BionicFace-Panel/raspi/config.py
+export BIONIC_FACE_CONFIG=/home/pi/BionicFace-Panel/config/face.toml
 python3 raspi/servo_server.py
 ```
 
@@ -487,7 +453,6 @@ Wants=network-online.target
 Type=simple
 User=pi
 WorkingDirectory=/home/pi/BionicFace-Panel
-Environment=BIONIC_FACE_CONFIG=/home/pi/BionicFace-Panel/raspi/config.py
 ExecStart=/home/pi/bionicFace/.venv/bin/python3 /home/pi/BionicFace-Panel/raspi/servo_server.py
 Restart=always
 RestartSec=2

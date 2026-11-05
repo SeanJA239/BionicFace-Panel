@@ -1,0 +1,2 @@
+# The PC and the Pi compare SHA-256 hashes of this file, so line endings must match.
+config/face.toml text eol=lf

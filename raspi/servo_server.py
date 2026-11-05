@@ -11,7 +11,7 @@ from typing import Any
 import face_config
 from adafruit_servokit import ServoKit
 from face_config import PiConfig
-from protocol import Frame, Hello, Session, Watchdog, parse_message, welcome
+from protocol import Bye, Frame, Hello, Session, Watchdog, parse_message, welcome
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 LOGGER = logging.getLogger("udp-servo-executor")
@@ -90,6 +90,11 @@ def main() -> None:
                         LOGGER.info("Host %s claimed the session", addr)
                     else:
                         LOGGER.warning("Refused %s: session held by %s", addr, session.owner)
+                elif isinstance(message, Bye):
+                    if session.release(addr):
+                        LOGGER.info("Host %s ended the session, releasing all servos", addr)
+                        watchdog.disarm()
+                        release_all(kits, config)
                 elif isinstance(message, Frame):
                     if session.accepts_frame(addr, now):
                         try:

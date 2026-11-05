@@ -2,6 +2,7 @@
 
 PC -> Pi:  {"type": "hello"}
            {"type": "frame", "frameId": ..., "angles": [32 numbers], ...}
+           {"type": "bye"}  (ends the session; the watchdog covers a lost bye)
 Pi -> PC:  {"type": "welcome", "accepted": bool, "configHash": "<sha256 of face.toml>"}
 """
 
@@ -22,11 +23,16 @@ class Hello:
 
 
 @dataclass(frozen=True)
+class Bye:
+    pass
+
+
+@dataclass(frozen=True)
 class Frame:
     angles: list[float]
 
 
-def parse_message(packet: bytes) -> Hello | Frame:
+def parse_message(packet: bytes) -> Hello | Bye | Frame:
     """Parse one datagram, or raise ValueError."""
     payload = json.loads(packet)
     if not isinstance(payload, dict):
@@ -34,6 +40,8 @@ def parse_message(packet: bytes) -> Hello | Frame:
     kind = payload.get("type")
     if kind == "hello":
         return Hello()
+    if kind == "bye":
+        return Bye()
     if kind != "frame":
         raise ValueError(f"unknown message type {kind!r}")
 
@@ -73,6 +81,13 @@ class Session:
         self._last_seen = now
         return True
 
+    def release(self, addr: Address) -> bool:
+        """End the session if `addr` holds it."""
+        if addr != self.owner:
+            return False
+        self.owner = None
+        return True
+
     def accepts_frame(self, addr: Address, now: float) -> bool:
         if addr != self.owner:
             return False
@@ -92,6 +107,9 @@ class Watchdog:
 
     def feed(self, now: float) -> None:
         self._last_feed = now
+
+    def disarm(self) -> None:
+        self._last_feed = None
 
     def check(self, now: float) -> bool:
         if self._last_feed is not None and now - self._last_feed > self.timeout:

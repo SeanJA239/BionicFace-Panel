@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/face-control", "src-tauri"]
+members = ["crates/face-control", "crates/face-ctl", "src-tauri"]
 resolver = "2"
 
 [workspace.dependencies]

@@ -39,7 +39,7 @@
 位置：
 
 - [src-tauri/src/main.rs](src-tauri/src/main.rs)
-- [src-tauri/src/control.rs](src-tauri/src/control.rs)
+- [crates/face-control/src/control.rs](crates/face-control/src/control.rs)
 
 作用：
 
@@ -103,6 +103,7 @@ Rust -> UDP JSON -> Raspberry Pi
 ```text
 PC -> Pi: {"type": "hello"}
 Pi -> PC: {"type": "welcome", "accepted": true, "configHash": "<face.toml 的 SHA-256>"}
+PC -> Pi: {"type": "bye"}   # 断开时发送：树莓派立即结束会话并释放舵机；丢失时由看门狗兜底
 ```
 
 典型数据帧结构：
@@ -150,6 +151,17 @@ Pi -> PC: {"type": "welcome", "accepted": true, "configHash": "<face.toml 的 SH
 - `config/sequences.toml`：手工编辑的关键帧序列，格式见文件内注释
 - 回放期间拖动滑条、应用姿态或 Center All 会立即停止回放
 
+### 无界面运行（face-ctl）
+
+控制核心在 `crates/face-control`，不依赖 Tauri。`face-ctl` 用同一套核心在命令行里执行姿态或序列，日志格式与界面一致：
+
+```bash
+cargo run -p face-ctl -- --pi 192.168.1.50:6000 play smile-cycle
+cargo run -p face-ctl -- --pi 192.168.1.50:6000 pose smile --hold 2
+```
+
+默认读取 `config/face.toml`（及同目录的 `poses.toml`、`sequences.toml`），日志写到 `./logs/`。
+
 ## 逻辑角度与物理角度
 
 在当前系统里有两层概念：
@@ -187,13 +199,17 @@ applied = clamp(logical + offset, minApplied, maxApplied)
   - 硬件标定源
 - [raspi/servo_server.py](raspi/servo_server.py)
   - 树莓派 UDP 执行器（[protocol.py](raspi/protocol.py) 负责消息与会话）
-- [src-tauri/src/config.rs](src-tauri/src/config.rs)
+- [crates/face-control](crates/face-control)
+  - 控制核心（不依赖 Tauri），界面与 face-ctl 共用
+- [crates/face-ctl](crates/face-ctl)
+  - 无界面命令行宿主
+- [crates/face-control/src/config.rs](crates/face-control/src/config.rs)
   - Rust 读取与校验标定
-- [src-tauri/src/control.rs](src-tauri/src/control.rs)
+- [crates/face-control/src/control.rs](crates/face-control/src/control.rs)
   - Rust 控制核心（插值、回放、心跳）
-- [src-tauri/src/session_log.rs](src-tauri/src/session_log.rs)
+- [crates/face-control/src/session_log.rs](crates/face-control/src/session_log.rs)
   - 会话日志
-- [src-tauri/src/library.rs](src-tauri/src/library.rs)
+- [crates/face-control/src/library.rs](crates/face-control/src/library.rs)
   - 姿态与序列
 - [src/App.tsx](src/App.tsx)
   - 前端控制台 UI

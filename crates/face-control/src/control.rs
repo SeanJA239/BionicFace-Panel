@@ -12,7 +12,7 @@ use tracing::{info, warn};
 
 use crate::config::{FaceConfig, MotorChannel, MOTOR_COUNT};
 use crate::library::{self, Library, LibrarySummary, Sequence};
-use crate::protocol::{handshake, Source, UdpControlFrame};
+use crate::protocol::{goodbye, handshake, Source, UdpControlFrame};
 use crate::session_log::{Event, FrameRecord, SessionInfo, SessionLog, StopReason};
 
 const HEARTBEAT_HZ: u64 = 100;
@@ -162,11 +162,14 @@ impl InnerState {
         }
     }
 
-    fn close_link(&mut self) -> Result<()> {
+    /// Ends the current session and returns the endpoint it was linked to.
+    fn close_link(&mut self) -> Result<Option<SocketAddr>> {
+        if self.link.is_none() {
+            return Ok(None);
+        }
         self.stop_playback(StopReason::Disconnected)?;
         self.log_event(Event::Disconnected)?;
-        self.link = None;
-        Ok(())
+        Ok(self.link.take().map(|link| link.endpoint))
     }
 
     fn source(&self) -> Source {
@@ -317,22 +320,33 @@ impl ControlService {
         );
 
         let mut state = self.lock();
-        if state.link.is_some() {
-            state.close_link()?;
-        }
+        let previous = state.close_link()?;
         state.link = Some(Link {
             endpoint,
             log: Arc::new(Mutex::new(log)),
         });
-        Ok(state.transport_status())
+        let status = state.transport_status();
+        drop(state);
+        if let Some(previous) = previous.filter(|previous| *previous != endpoint) {
+            self.say_goodbye(previous);
+        }
+        Ok(status)
     }
 
     pub fn disconnect(&self) -> Result<()> {
-        let mut state = self.lock();
-        if state.link.is_some() {
-            state.close_link()?;
+        let previous = self.lock().close_link()?;
+        if let Some(previous) = previous {
+            self.say_goodbye(previous);
         }
         Ok(())
+    }
+
+    /// A lost bye is harmless: the Pi watchdog ends the session shortly after
+    /// frames stop, so failure is reported but does not fail the disconnect.
+    fn say_goodbye(&self, endpoint: SocketAddr) {
+        if let Err(error) = goodbye(&self.socket, endpoint) {
+            warn!("failed to send bye to {endpoint}: {error}");
+        }
     }
 
     pub fn transport_status(&self) -> TransportStatus {

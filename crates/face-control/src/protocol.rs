@@ -100,6 +100,12 @@ pub fn handshake(socket: &UdpSocket, endpoint: SocketAddr, local_hash: &str) -> 
     Ok(())
 }
 
+/// Ends the Pi session so the servos are released and another host can
+/// connect immediately instead of waiting for the Pi watchdog.
+pub fn goodbye(socket: &UdpSocket, endpoint: SocketAddr) -> std::io::Result<()> {
+    socket.send_to(br#"{"type":"bye"}"#, endpoint).map(drop)
+}
+
 #[cfg(test)]
 mod tests {
     use std::thread;

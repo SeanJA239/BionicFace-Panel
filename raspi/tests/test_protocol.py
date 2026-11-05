@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from protocol import MOTOR_COUNT, Frame, Hello, Session, Watchdog, parse_message
+from protocol import MOTOR_COUNT, Bye, Frame, Hello, Session, Watchdog, parse_message
 
 
 def frame(angles) -> bytes:
@@ -10,6 +10,7 @@ def frame(angles) -> bytes:
 
 def test_parse_message_accepts_hello_and_frame():
     assert parse_message(b'{"type": "hello"}') == Hello()
+    assert parse_message(b'{"type": "bye"}') == Bye()
     angles = [90] * MOTOR_COUNT
     angles[3] = 45.5
     assert parse_message(frame(angles)) == Frame([90.0] * 3 + [45.5] + [90.0] * 28)
@@ -74,3 +75,13 @@ def test_watchdog_trips_once_after_timeout_and_rearms_on_feed():
 
     watchdog.feed(now=6.0)
     assert watchdog.check(now=6.7)
+
+
+def test_session_bye_from_owner_frees_it_immediately():
+    session = Session(0.5)
+    session.hello(A, now=0.0)
+    assert not session.release(B)
+    assert not session.hello(B, now=0.1)
+    assert session.release(A)
+    assert session.hello(B, now=0.1)
+    assert not session.accepts_frame(A, now=0.2)

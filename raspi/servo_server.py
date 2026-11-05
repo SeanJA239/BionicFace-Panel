@@ -32,17 +32,22 @@ def load_module(path: Path):
 
 def build_kits(module) -> dict[int, ServoKit]:
     board_addresses = list(getattr(module, "BOARD_ADDRESSES", DEFAULT_BOARD_ADDRESSES))
-    motor_limits = getattr(module, "MOTOR_LIMITS", {})
+    actuation_range = module.ACTUATION_RANGE
     motor_map = module.MOTOR_MAP
+
+    for motor_id, (lower, upper) in module.MOTOR_LIMITS.items():
+        if not 0 <= lower <= upper <= actuation_range:
+            raise ValueError(
+                f"motor {motor_id} limits ({lower}, {upper}) outside 0..{actuation_range}"
+            )
 
     kits = {
         index: ServoKit(channels=16, address=address, frequency=50)
         for index, address in enumerate(board_addresses)
     }
 
-    for motor_id, (board, channel) in motor_map.items():
-        max_limit = int(motor_limits.get(motor_id, (0, 180))[1])
-        kits[board].servo[channel].actuation_range = max(180, max_limit)
+    for board, channel in motor_map.values():
+        kits[board].servo[channel].actuation_range = actuation_range
 
     return kits
 

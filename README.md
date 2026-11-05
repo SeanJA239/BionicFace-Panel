@@ -131,6 +131,7 @@ Rust -> UDP JSON -> Raspberry Pi
 - `MOTOR_MAP`
 - `MOTOR_LIMITS`
 - `MOTOR_OFFSET`
+- `ACTUATION_RANGE`
 - `WATCHDOG_TIMEOUT_S`
 
 ### 配置导出流程

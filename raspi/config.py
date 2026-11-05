@@ -10,6 +10,8 @@
 
 BOARD_ADDRESSES = [0x40, 0x41]
 UDP_PORT = 6000
+# Angle span mapped onto the PCA9685 pulse range (shared by every channel).
+ACTUATION_RANGE = 360
 # Pi releases all servos (PWM off) after this long without a valid frame.
 WATCHDOG_TIMEOUT_S = 0.5
 

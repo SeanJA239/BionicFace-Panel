@@ -43,9 +43,9 @@
 
 作用：
 
-- 读取导出的硬件配置 JSON
+- 读取并校验统一硬件配置 `config/face.toml`
 - 对每个通道做 `clamp + offset`
-- 对目标角度做 100Hz 插值
+- 对目标角度做 100 Hz 插值
 - 以 UDP JSON 持续发送 32 通道最终角度
 - 记录发送日志
 
@@ -114,7 +114,6 @@ PC -> Pi: {"type": "bye"}   # 断开时发送：树莓派立即结束会话并�
   "frameId": 123,
   "timestampNs": 1742600000000000000,
   "timestampRfc3339": "2026-03-21T12:00:00.000000Z",
-  "source": "udp-heartbeat",
   "angles": [32 个最终角度]
 }
 ```
@@ -222,6 +221,8 @@ applied = clamp(logical + offset, minApplied, maxApplied)
   - 前端控制台 UI
 - [docs/setup_guide_zh.md](docs/setup_guide_zh.md)
   - 环境配置与部署文档
+- [HANDOFF.md](HANDOFF.md)
+  - 当前进度、架构决策与后续实施计划
 
 ## 开发检查
 

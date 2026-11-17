@@ -1,0 +1,19 @@
+[package]
+name = "face-control-server"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = { version = "0.8.9", features = ["ws"] }
+face-control = { version = "0.1.0", path = "../face-control" }
+futures-util = "0.3.34"
+rand = "0.10.4"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio-tungstenite = "0.30.0"

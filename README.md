@@ -49,7 +49,11 @@
 - 以 UDP JSON 持续发送 32 通道最终角度
 - 记录发送日志
 
-### 3. 树莓派执行器
+### 3. 算法输入服务
+
+算法接入正在按独立边界开发。共享服务位于 [crates/face-control-server](crates/face-control-server)，通过带临时令牌鉴权的 WebSocket 接收 `[-1, 1]` 归一化完整快照，再调用同一个 `face-control` 核心参与 `Manual > Playback > Algorithm` 仲裁。该服务尚未接入桌面宿主和 `face-ctl`，当前不能从 UI 启动。
+
+### 4. 树莓派执行器
 
 位置：
 

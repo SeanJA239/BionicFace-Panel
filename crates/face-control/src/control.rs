@@ -221,10 +221,10 @@ impl InnerState {
     }
 
     fn release_algorithm(&mut self, reason: AlgorithmReleaseReason) -> Result<()> {
-        self.log_events(&[Event::AlgorithmReleased { reason }])?;
+        let log_result = self.log_events(&[Event::AlgorithmReleased { reason }]);
         self.arbiter.release_all(Source::Algorithm);
         self.resolve();
-        Ok(())
+        log_result
     }
 
     fn log_event(&self, event: Event) -> Result<()> {
@@ -518,6 +518,11 @@ impl ControlService {
 
     pub fn channels(&self) -> Vec<MotorChannel> {
         self.config.channels.clone()
+    }
+
+    /// SHA-256 of the exact `face.toml` bytes loaded by this service.
+    pub fn config_sha256(&self) -> &str {
+        &self.config.sha256
     }
 
     pub fn set_motor_target(&self, motor_id: usize, logical: f32) -> Result<RuntimeState> {

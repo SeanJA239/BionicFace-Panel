@@ -33,14 +33,14 @@ Raspberry Pi（会话校验、看门狗、PCA9685 执行）
 
 ### 2.1 已完成能力
 
-| 阶段               | 状态   | 提交                 | 结果                                                                              |
-| ------------------ | ------ | -------------------- | --------------------------------------------------------------------------------- |
-| 基础安全与控制循环 | 已完成 | `f7cc936`～`92249bd` | 100 Hz 控制线程、单调帧号、树莓派看门狗、统一 360° `actuation_range`              |
-| 1. 统一配置        | 已完成 | `e09c00d`            | 上位机和树莓派都读取 `config/face.toml`；握手比对 SHA-256；同一时间只接受一个宿主 |
-| 2. 数据记录与回放  | 已完成 | `ddc465b`            | 每次连接独立日志会话、配置快照、姿态库、关键帧序列回放                            |
-| 3. 控制核心拆分    | 已完成 | `9e1831b`、`d606105` | `face-control` 不依赖 Tauri；图形界面和 `face-ctl` 复用同一核心                   |
-| 4. 多来源仲裁      | 已完成 | `5c4bc2a`            | 按电机仲裁手动与回放来源；手动可临时接管单个电机                                  |
-| 5. Python 算法接入 | 实施中 | 6.1 本提交           | 核心已支持 Algorithm 来源、归一化快照和三层仲裁；见第 5～7 节                     |
+| 阶段               | 状态   | 提交                  | 结果                                                                              |
+| ------------------ | ------ | --------------------- | --------------------------------------------------------------------------------- |
+| 基础安全与控制循环 | 已完成 | `f7cc936`～`92249bd`  | 100 Hz 控制线程、单调帧号、树莓派看门狗、统一 360° `actuation_range`              |
+| 1. 统一配置        | 已完成 | `e09c00d`             | 上位机和树莓派都读取 `config/face.toml`；握手比对 SHA-256；同一时间只接受一个宿主 |
+| 2. 数据记录与回放  | 已完成 | `ddc465b`             | 每次连接独立日志会话、配置快照、姿态库、关键帧序列回放                            |
+| 3. 控制核心拆分    | 已完成 | `9e1831b`、`d606105`  | `face-control` 不依赖 Tauri；图形界面和 `face-ctl` 复用同一核心                   |
+| 4. 多来源仲裁      | 已完成 | `5c4bc2a`             | 按电机仲裁手动与回放来源；手动可临时接管单个电机                                  |
+| 5. Python 算法接入 | 实施中 | `2b15846`、6.2 本提交 | 核心与共享 WebSocket 服务已完成；待接入 Tauri / CLI 宿主和 Python 客户端          |
 
 上述提交是从 `fix/alignment` 到 `feat/arbitration` 的连续历史。当前还未合并到 `main`。
 
@@ -48,6 +48,7 @@ Raspberry Pi（会话校验、看门狗、PCA9685 执行）
 
 - `src-tauri`：桌面宿主。React 通过 Tauri 命令调用 `face-control`，并由本机直接连接树莓派。
 - `crates/face-control`：同步 Rust 库，拥有 100 Hz 心跳线程、配置、仲裁、回放和日志；没有 Tauri 依赖。
+- `crates/face-control-server`：共享异步 WebSocket 输入服务，负责临时令牌鉴权、单算法客户端、协议校验和 500 ms 目标超时；持有同一个 `Arc<ControlService>`，不复制控制状态。
 - `crates/face-ctl`：无界面短任务宿主，可执行一个姿态或序列，完成后退出；目前不是常驻服务。
 - `raspi`：Python 3.11+ 执行器，负责握手、单宿主会话、UDP 帧校验、PCA9685 输出和 0.5 秒链路看门狗。
 
@@ -89,7 +90,7 @@ Manual > Playback > Algorithm
 
 截至当前提交，最近一次完整检查结果为：
 
-- Rust：`cargo fmt --all --check`、workspace Clippy、32 个 `face-control` 测试通过。
+- Rust：`cargo fmt --all --check`、workspace Clippy、32 个 `face-control` 测试和 2 个 `face-control-server` WebSocket 集成测试通过。
 - Python：Ruff、23 个 pytest 测试通过。
 - TypeScript：Biome、`tsc`、Vite build 通过。
 - 端到端：使用假的 `ServoKit` 验证过配置握手、单宿主互斥、`bye`、看门狗、姿态 / 回放、会话日志及逐电机 owner。
@@ -291,7 +292,7 @@ commit：`feat(control): add normalized algorithm targets`
 
 ### 6.2 新增共享算法输入服务
 
-建议 commit：`feat(server): add authenticated algorithm websocket`
+状态：已完成，commit `feat(server): add authenticated algorithm websocket`。
 
 新增 `crates/face-control-server`：
 
@@ -301,6 +302,11 @@ commit：`feat(control): add normalized algorithm targets`
 - 默认使用本机回环地址；LAN 监听地址必须由宿主显式传入。
 - 管理单客户端、临时令牌、严格递增的 `sequence` 和 500 ms 目标超时。
 - 协议消息使用带 tag 的 Serde enum，在反序列化边界一次性校验后再进入核心。
+- WebSocket 路径为 `/v1/control`，单条消息和单帧上限均为 64 KiB；客户端须在 2 秒内发送 `hello`。
+- 同时升级和握手中的连接最多 16 个；未鉴权连接不会占用唯一算法客户端名额，鉴权后才进行单客户端仲裁。
+- `ServerHandle::shutdown` 会通知活动连接以 `serverStopped` 原因释放算法控制权，等待连接任务退出后再释放监听端口。
+- 所有 WebSocket 写入均有 1 秒期限；日志写入失败不会阻止释放算法控制权，但会通过 `ServerStatus::last_error` 和 shutdown 错误上报。
+- `ServerHandle::status` 提供当前 `clientId`、超时状态、最近合法目标距今时间和最近清理错误，供两个宿主直接展示。
 
 依赖在实施时用 Cargo 添加，不手改版本号。服务端使用 Tokio、Axum 的 WebSocket 支持、`futures-util` 和 `rand`；实现前通过包管理器选择当时的当前稳定版本。
 
@@ -478,4 +484,4 @@ cargo test --workspace
 
 ## 11. 下一步
 
-下一步从第 6.2 节开始，实现共享算法输入服务。核心已经具备经过测试的 `Algorithm` 来源、归一化映射和原子快照 API；服务层只负责鉴权、协议和生命周期。
+下一步从第 6.3 节开始，将共享服务接入 Tauri 和 `face-ctl serve` 两个宿主。接入时不复制服务逻辑：两个宿主都持有同一个 `Arc<ControlService>`，负责决定监听地址、展示临时令牌，并在树莓派断开或进程退出时调用显式 shutdown。

@@ -28,19 +28,43 @@ pub struct MotorChannel {
 }
 
 impl MotorChannel {
+    /// Converts a calibrated logical angle to the physical angle sent to the Pi.
     pub fn logical_to_applied(&self, logical: f32) -> f32 {
         if !self.enabled {
             return self.neutral_applied;
         }
-        (self.normalized_logical(logical) + self.offset).clamp(self.min_applied, self.max_applied)
+        (self.clamp_logical(logical) + self.offset).clamp(self.min_applied, self.max_applied)
     }
 
-    pub fn normalized_logical(&self, logical: f32) -> f32 {
+    /// Clamps a logical angle to this motor's calibrated range.
+    pub fn clamp_logical(&self, logical: f32) -> f32 {
         if !self.enabled {
             self.neutral_logical
         } else {
             logical.clamp(self.min_logical, self.max_logical)
         }
+    }
+
+    /// Maps an algorithm value from `[-1, 1]` around the calibrated neutral.
+    pub fn logical_from_normalized(&self, normalized: f32) -> Result<f32> {
+        ensure!(self.enabled, "motor {:?} is disabled", self.name);
+        ensure!(
+            normalized.is_finite(),
+            "motor {:?} target must be finite",
+            self.name
+        );
+        ensure!(
+            (-1.0..=1.0).contains(&normalized),
+            "motor {:?} target {normalized} outside -1..1",
+            self.name
+        );
+
+        let logical = if normalized < 0.0 {
+            self.neutral_logical + normalized * (self.neutral_logical - self.min_logical)
+        } else {
+            self.neutral_logical + normalized * (self.max_logical - self.neutral_logical)
+        };
+        Ok(logical)
     }
 }
 
@@ -116,11 +140,23 @@ fn parse(text: &str) -> Result<Vec<MotorChannel>> {
 
     let mut slots: Vec<Option<MotorChannel>> = vec![None; MOTOR_COUNT];
     let mut outputs = HashSet::new();
+    let mut names = HashSet::new();
     for motor in config.motors {
         let id = motor.id;
         let [min_applied, max_applied] = motor.limits;
         ensure!(id < MOTOR_COUNT, "motor id {id} out of range");
         ensure!(slots[id].is_none(), "duplicate motor id {id}");
+        ensure!(!motor.name.trim().is_empty(), "motor {id} name is empty");
+        ensure!(
+            motor.name == motor.name.trim(),
+            "motor {id} name {:?} has surrounding whitespace",
+            motor.name
+        );
+        ensure!(
+            names.insert(motor.name.clone()),
+            "duplicate motor name {:?}",
+            motor.name
+        );
         ensure!(
             0.0 <= min_applied
                 && min_applied <= max_applied
@@ -217,7 +253,35 @@ pub(crate) mod tests {
             ..channel(30)
         };
         assert_eq!(ch.logical_to_applied(110.0), 90.0);
-        assert_eq!(ch.normalized_logical(110.0), 85.0);
+        assert_eq!(ch.clamp_logical(110.0), 85.0);
+    }
+
+    #[test]
+    fn normalized_targets_map_around_asymmetric_neutral() {
+        let ch = MotorChannel {
+            min_logical: 10.0,
+            neutral_logical: 30.0,
+            max_logical: 90.0,
+            ..channel(0)
+        };
+        assert_eq!(ch.logical_from_normalized(-1.0).unwrap(), 10.0);
+        assert_eq!(ch.logical_from_normalized(-0.5).unwrap(), 20.0);
+        assert_eq!(ch.logical_from_normalized(0.0).unwrap(), 30.0);
+        assert_eq!(ch.logical_from_normalized(0.5).unwrap(), 60.0);
+        assert_eq!(ch.logical_from_normalized(1.0).unwrap(), 90.0);
+    }
+
+    #[test]
+    fn normalized_targets_reject_invalid_values_and_disabled_motors() {
+        let ch = channel(0);
+        for value in [f32::NAN, f32::INFINITY, -1.1, 1.1] {
+            assert!(ch.logical_from_normalized(value).is_err());
+        }
+        let disabled = MotorChannel {
+            enabled: false,
+            ..ch
+        };
+        assert!(disabled.logical_from_normalized(0.0).is_err());
     }
 
     #[test]
@@ -259,6 +323,17 @@ pub(crate) mod tests {
         for (index, case) in cases.iter().enumerate() {
             assert!(parse(&toml_with(case)).is_err(), "case {index} should fail");
         }
+    }
+
+    #[test]
+    fn parse_rejects_empty_or_duplicate_names() {
+        let valid = toml_with(valid);
+        let empty = valid.replacen("name = \"m5\"", "name = \"\"", 1);
+        assert!(parse(&empty).is_err());
+        let whitespace = valid.replacen("name = \"m5\"", "name = \"   \"", 1);
+        assert!(parse(&whitespace).is_err());
+        let duplicate = valid.replacen("name = \"m5\"", "name = \"m4\"", 1);
+        assert!(parse(&duplicate).is_err());
     }
 
     #[test]

@@ -1,10 +1,10 @@
 # BionicFace Panel 交接与实施计划
 
-> 最后更新：2026-11-14
+> 最后更新：2026-11-17
 >
-> 当前分支：`feat/arbitration`
+> 当前分支：`feat/algorithm-input`
 >
-> 实现基线：`5c4bc2a feat(control): arbitrate motor targets per channel between sources`
+> 第五阶段起点：`1b70c82 docs(handoff): record current state and algorithm integration plan`
 
 本文档是项目的持续交接记录。凡是改变架构、协议、运行方式、配置、日志格式或实施计划的 commit，都必须在同一个 commit 中更新本文档的「当前状态」「实施进度」「决策与风险」等相关章节。
 
@@ -33,14 +33,14 @@ Raspberry Pi（会话校验、看门狗、PCA9685 执行）
 
 ### 2.1 已完成能力
 
-| 阶段               | 状态       | 提交                 | 结果                                                                              |
-| ------------------ | ---------- | -------------------- | --------------------------------------------------------------------------------- |
-| 基础安全与控制循环 | 已完成     | `f7cc936`～`92249bd` | 100 Hz 控制线程、单调帧号、树莓派看门狗、统一 360° `actuation_range`              |
-| 1. 统一配置        | 已完成     | `e09c00d`            | 上位机和树莓派都读取 `config/face.toml`；握手比对 SHA-256；同一时间只接受一个宿主 |
-| 2. 数据记录与回放  | 已完成     | `ddc465b`            | 每次连接独立日志会话、配置快照、姿态库、关键帧序列回放                            |
-| 3. 控制核心拆分    | 已完成     | `9e1831b`、`d606105` | `face-control` 不依赖 Tauri；图形界面和 `face-ctl` 复用同一核心                   |
-| 4. 多来源仲裁      | 已完成     | `5c4bc2a`            | 按电机仲裁手动与回放来源；手动可临时接管单个电机                                  |
-| 5. Python 算法接入 | 仅完成设计 | 尚未实施             | 见第 5～7 节                                                                      |
+| 阶段               | 状态   | 提交                 | 结果                                                                              |
+| ------------------ | ------ | -------------------- | --------------------------------------------------------------------------------- |
+| 基础安全与控制循环 | 已完成 | `f7cc936`～`92249bd` | 100 Hz 控制线程、单调帧号、树莓派看门狗、统一 360° `actuation_range`              |
+| 1. 统一配置        | 已完成 | `e09c00d`            | 上位机和树莓派都读取 `config/face.toml`；握手比对 SHA-256；同一时间只接受一个宿主 |
+| 2. 数据记录与回放  | 已完成 | `ddc465b`            | 每次连接独立日志会话、配置快照、姿态库、关键帧序列回放                            |
+| 3. 控制核心拆分    | 已完成 | `9e1831b`、`d606105` | `face-control` 不依赖 Tauri；图形界面和 `face-ctl` 复用同一核心                   |
+| 4. 多来源仲裁      | 已完成 | `5c4bc2a`            | 按电机仲裁手动与回放来源；手动可临时接管单个电机                                  |
+| 5. Python 算法接入 | 实施中 | 6.1 本提交           | 核心已支持 Algorithm 来源、归一化快照和三层仲裁；见第 5～7 节                     |
 
 上述提交是从 `fix/alignment` 到 `feat/arbitration` 的连续历史。当前还未合并到 `main`。
 
@@ -70,14 +70,14 @@ Raspberry Pi（会话校验、看门狗、PCA9685 执行）
 - `timestampNs` / `timestampRfc3339` 是墙钟时间，用于跨会话排序及和外部设备对齐，可能受系统校时影响。
 - `monotonicNs` 从本次连接会话开始计时，只保证同一会话内不回跳；下一次连接会从 0 重新开始。
 - `frames.jsonl` / `frames.csv` 记录实际角度、逻辑目标和每个电机的控制者。
-- `events.jsonl` 记录姿态、回放和连接事件；当前尚未单独记录滑条接管 / 交还事件，见第 7.1 节。
+- `events.jsonl` 记录姿态、回放、连接、滑条接管和交还事件；回放事件包含曾被手动覆盖的电机名。
 
 ### 2.5 当前仲裁规则
 
 当前优先级为：
 
 ```text
-Manual > Playback
+Manual > Playback > Algorithm
 ```
 
 - 滑条只接管对应电机。
@@ -89,7 +89,7 @@ Manual > Playback
 
 截至当前提交，最近一次完整检查结果为：
 
-- Rust：`cargo fmt --all --check`、workspace Clippy、26 个测试通过。
+- Rust：`cargo fmt --all --check`、workspace Clippy、32 个 `face-control` 测试通过。
 - Python：Ruff、23 个 pytest 测试通过。
 - TypeScript：Biome、`tsc`、Vite build 通过。
 - 端到端：使用假的 `ServoKit` 验证过配置握手、单宿主互斥、`bye`、看门狗、姿态 / 回放、会话日志及逐电机 owner。
@@ -261,9 +261,9 @@ Python 算法和图形界面可能位于同一台机器，也可能位于不同�
 
 该阶段预计涉及 8 个以上文件，并新增 1 个共享服务端 crate 和 1 个 Python 客户端包。按以下顺序拆成可独立回滚的 commit；每个 commit 同步更新本文档。
 
-### 6.1 核心加入 Algorithm 来源与归一化接口
+### 6.1 核心加入 Algorithm 来源与归一化接口（已完成）
 
-建议 commit：`feat(control): add normalized algorithm targets`
+commit：`feat(control): add normalized algorithm targets`
 
 修改：
 
@@ -273,9 +273,11 @@ Python 算法和图形界面可能位于同一台机器，也可能位于不同�
   - 优先级变为 `Manual > Playback > Algorithm`。
 - `crates/face-control/src/config.rs`
   - 增加经过验证的归一化值到逻辑值映射。
+  - 电机名现在必须非空且全局唯一。
 - `crates/face-control/src/control.rs`
   - 增加最小公开 API：`set_algorithm_targets(snapshot)` 和 `release_algorithm(reason)`。
   - 一次调用原子替换算法来源持有的全部电机。
+  - 控制事件先批量写入日志，再执行不会失败的状态变更；API 返回日志错误时控制状态保持不变。
 - `crates/face-control/src/session_log.rs`
   - owner 支持 `algorithm`，并增加算法连接 / 释放 / 超时事件类型。
 
@@ -399,9 +401,9 @@ Python client
 
 ## 7. 配套改进计划
 
-### 7.1 手动干预事件
+### 7.1 手动干预事件（已完成）
 
-当前逐帧日志可以还原手动干预，但 `events.jsonl` 没有独立事件。应在第 5 阶段日志修改时一并完成：
+逐帧日志继续记录每帧的 owner 和目标值，`events.jsonl` 已增加以下事件：
 
 - 第一次建立手动控制权时记录 `manualOverrideStarted { motorId, motorName }`。
 - 释放手动控制权时记录 `manualOverrideReleased { motorId, motorName }`。
@@ -476,4 +478,4 @@ cargo test --workspace
 
 ## 11. 下一步
 
-下一次开始实现时，从第 6.1 节开始；不要先写 WebSocket 服务。先让核心拥有经过测试的 `Algorithm` 来源、归一化映射和原子快照 API，服务层只负责鉴权、协议和生命周期。
+下一步从第 6.2 节开始，实现共享算法输入服务。核心已经具备经过测试的 `Algorithm` 来源、归一化映射和原子快照 API；服务层只负责鉴权、协议和生命周期。

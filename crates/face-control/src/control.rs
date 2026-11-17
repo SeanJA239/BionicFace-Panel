@@ -1,6 +1,7 @@
 //! Control loop: source claims -> arbitrated logical targets -> rate-limited
 //! interpolation -> UDP frames at 100 Hz.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,7 +16,9 @@ use crate::arbiter::Arbiter;
 use crate::config::{FaceConfig, MotorChannel, MOTOR_COUNT};
 use crate::library::{self, Library, LibrarySummary, Sequence};
 use crate::protocol::{goodbye, handshake, Source, UdpControlFrame};
-use crate::session_log::{Event, FrameRecord, SessionInfo, SessionLog, StopReason};
+use crate::session_log::{
+    AlgorithmReleaseReason, Event, FrameRecord, SessionInfo, SessionLog, StopReason,
+};
 
 const HEARTBEAT_HZ: u64 = 100;
 const MAX_STEP_PER_TICK_DEG: f32 = 2.0;
@@ -62,6 +65,7 @@ struct Link {
 struct Playback {
     sequence: Sequence,
     started: Instant,
+    manual_overrides: BTreeSet<usize>,
 }
 
 /// What the heartbeat thread sends and logs after a tick.
@@ -108,7 +112,7 @@ impl InnerState {
             self.owners[motor_id] = winner.map(|(source, _)| source);
             if let Some((_, logical)) = winner {
                 let channel = &self.channels[motor_id];
-                self.target_logical[motor_id] = channel.normalized_logical(logical);
+                self.target_logical[motor_id] = channel.clamp_logical(logical);
                 self.target_applied[motor_id] = channel.logical_to_applied(logical);
             }
         }
@@ -117,6 +121,16 @@ impl InnerState {
     /// Overrides one motor until released; playback keeps driving the others.
     fn set_manual_target(&mut self, motor_id: usize, logical: f32) -> Result<()> {
         ensure!(motor_id < MOTOR_COUNT, "motor_id {motor_id} out of range");
+        let started = !self.arbiter.is_claimed(Source::Manual, motor_id);
+        if started {
+            self.log_events(&[self.manual_event(motor_id, true)])?;
+        }
+
+        if let Some(playback) = &mut self.playback {
+            if playback.sequence.channels().contains(&motor_id) {
+                playback.manual_overrides.insert(motor_id);
+            }
+        }
         self.arbiter.claim(Source::Manual, motor_id, logical);
         self.resolve();
         Ok(())
@@ -124,12 +138,32 @@ impl InnerState {
 
     /// Whole-face manual command: stops playback and claims every motor.
     fn set_manual_targets(&mut self, logical: &[f32]) -> Result<()> {
+        self.set_manual_targets_with_event(logical, None)
+    }
+
+    fn set_manual_targets_with_event(
+        &mut self,
+        logical: &[f32],
+        additional_event: Option<Event>,
+    ) -> Result<()> {
         ensure!(
             logical.len() == MOTOR_COUNT,
             "expected {MOTOR_COUNT} logical values, got {}",
             logical.len()
         );
-        self.stop_playback(StopReason::ManualInput)?;
+        let mut events = Vec::new();
+        if let Some(event) = self.playback_stop_event(StopReason::ManualInput) {
+            events.push(event);
+        }
+        for motor_id in 0..logical.len() {
+            if !self.arbiter.is_claimed(Source::Manual, motor_id) {
+                events.push(self.manual_event(motor_id, true));
+            }
+        }
+        events.extend(additional_event);
+        self.log_events(&events)?;
+
+        self.clear_playback();
         for (motor_id, &value) in logical.iter().enumerate() {
             self.arbiter.claim(Source::Manual, motor_id, value);
         }
@@ -139,24 +173,73 @@ impl InnerState {
 
     /// Hands motors back to playback, or lets them hold if nothing else claims them.
     fn release_manual(&mut self, motor_id: Option<usize>) -> Result<()> {
-        match motor_id {
+        let released: Vec<usize> = match motor_id {
             Some(id) => {
                 ensure!(id < MOTOR_COUNT, "motor_id {id} out of range");
-                self.arbiter.release(Source::Manual, id);
+                if self.arbiter.is_claimed(Source::Manual, id) {
+                    vec![id]
+                } else {
+                    Vec::new()
+                }
             }
+            None => (0..MOTOR_COUNT)
+                .filter(|&id| self.arbiter.is_claimed(Source::Manual, id))
+                .collect(),
+        };
+        let events: Vec<Event> = released
+            .iter()
+            .map(|&id| self.manual_event(id, false))
+            .collect();
+        self.log_events(&events)?;
+
+        match motor_id {
+            Some(id) => self.arbiter.release(Source::Manual, id),
             None => self.arbiter.release_all(Source::Manual),
         }
         self.resolve();
         Ok(())
     }
 
+    fn manual_event(&self, motor_id: usize, started: bool) -> Event {
+        let channel = &self.channels[motor_id];
+        if started {
+            Event::ManualOverrideStarted {
+                motor_id,
+                motor_name: channel.name.clone(),
+            }
+        } else {
+            Event::ManualOverrideReleased {
+                motor_id,
+                motor_name: channel.name.clone(),
+            }
+        }
+    }
+
+    fn set_algorithm_targets(&mut self, targets: [Option<f32>; MOTOR_COUNT]) {
+        self.arbiter.replace_all(Source::Algorithm, targets);
+        self.resolve();
+    }
+
+    fn release_algorithm(&mut self, reason: AlgorithmReleaseReason) -> Result<()> {
+        self.log_events(&[Event::AlgorithmReleased { reason }])?;
+        self.arbiter.release_all(Source::Algorithm);
+        self.resolve();
+        Ok(())
+    }
+
     fn log_event(&self, event: Event) -> Result<()> {
+        self.log_events(&[event])
+    }
+
+    fn log_events(&self, events: &[Event]) -> Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
         if let Some(link) = &self.link {
-            link.log.lock().expect("session log mutex poisoned").event(
-                &event,
-                SystemTime::now(),
-                Instant::now(),
-            )?;
+            link.log
+                .lock()
+                .expect("session log mutex poisoned")
+                .events(events, SystemTime::now(), Instant::now())?;
         }
         Ok(())
     }
@@ -167,30 +250,67 @@ impl InnerState {
             self.link.is_some(),
             "connect to the Pi before playing a sequence"
         );
-        self.stop_playback(StopReason::Requested)?;
-        for &motor_id in sequence.channels() {
+        let released_manual: Vec<usize> = sequence
+            .channels()
+            .iter()
+            .copied()
+            .filter(|&id| self.arbiter.is_claimed(Source::Manual, id))
+            .collect();
+        let mut events = Vec::new();
+        if let Some(event) = self.playback_stop_event(StopReason::Requested) {
+            events.push(event);
+        }
+        events.extend(
+            released_manual
+                .iter()
+                .map(|&id| self.manual_event(id, false)),
+        );
+        events.push(Event::PlaybackStarted {
+            sequence: sequence.name.clone(),
+        });
+        self.log_events(&events)?;
+
+        self.clear_playback();
+        for motor_id in released_manual {
             self.arbiter.release(Source::Manual, motor_id);
         }
-        self.log_event(Event::PlaybackStarted {
-            sequence: sequence.name.clone(),
-        })?;
         self.playback = Some(Playback {
             sequence,
             started: now,
+            manual_overrides: BTreeSet::new(),
         });
         Ok(())
     }
 
     fn stop_playback(&mut self, reason: StopReason) -> Result<()> {
-        let Some(playback) = self.playback.take() else {
+        let Some(event) = self.playback_stop_event(reason) else {
             return Ok(());
         };
+        self.log_events(&[event])?;
+        self.clear_playback();
+        Ok(())
+    }
+
+    fn playback_stop_event(&self, reason: StopReason) -> Option<Event> {
+        self.playback
+            .as_ref()
+            .map(|playback| Event::PlaybackStopped {
+                sequence: playback.sequence.name.clone(),
+                reason,
+                manual_overrides: self.manual_override_names(&playback.manual_overrides),
+            })
+    }
+
+    fn clear_playback(&mut self) {
+        self.playback = None;
         self.arbiter.release_all(Source::Playback);
         self.resolve();
-        self.log_event(Event::PlaybackStopped {
-            sequence: playback.sequence.name,
-            reason,
-        })
+    }
+
+    fn manual_override_names(&self, ids: &BTreeSet<usize>) -> Vec<String> {
+        ids.iter()
+            .map(|&id| self.channels[id].name.clone())
+            .collect()
     }
 
     /// Ends the current session and returns the endpoint it was linked to.
@@ -198,8 +318,13 @@ impl InnerState {
         if self.link.is_none() {
             return Ok(None);
         }
-        self.stop_playback(StopReason::Disconnected)?;
-        self.log_event(Event::Disconnected)?;
+        let mut events = Vec::new();
+        if let Some(event) = self.playback_stop_event(StopReason::Disconnected) {
+            events.push(event);
+        }
+        events.push(Event::Disconnected);
+        self.log_events(&events)?;
+        self.clear_playback();
         Ok(self.link.take().map(|link| link.endpoint))
     }
 
@@ -213,19 +338,23 @@ impl InnerState {
         let sample = playback.sequence.sample(elapsed_s);
         let finished = sample.is_none();
         let targets = sample.unwrap_or_else(|| playback.sequence.final_targets().to_vec());
-        for &motor_id in playback.sequence.channels() {
+        let channels = playback.sequence.channels().to_vec();
+        let finished_event = finished.then(|| Event::PlaybackFinished {
+            sequence: playback.sequence.name.clone(),
+            manual_overrides: self.manual_override_names(&playback.manual_overrides),
+        });
+        if let Some(event) = finished_event {
+            self.log_events(&[event])?;
+        }
+
+        for &motor_id in &channels {
             self.arbiter
                 .claim(Source::Playback, motor_id, targets[motor_id]);
         }
         self.resolve();
 
         if finished {
-            let playback = self.playback.take().expect("checked above");
-            self.arbiter.release_all(Source::Playback);
-            self.resolve();
-            self.log_event(Event::PlaybackFinished {
-                sequence: playback.sequence.name,
-            })?;
+            self.clear_playback();
         }
         Ok(())
     }
@@ -410,6 +539,54 @@ impl ControlService {
         Ok(state.runtime_state())
     }
 
+    /// Records that an authenticated algorithm client has connected.
+    pub fn algorithm_connected(&self, client_id: &str) -> Result<()> {
+        ensure!(
+            !client_id.is_empty() && client_id.len() <= 64,
+            "algorithm client_id must contain 1..64 ASCII characters"
+        );
+        ensure!(
+            client_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')),
+            "algorithm client_id may only contain ASCII letters, digits, '-', '_' and '.'"
+        );
+        self.lock().log_event(Event::AlgorithmConnected {
+            client_id: client_id.to_string(),
+        })
+    }
+
+    /// Atomically replaces every normalized target held by the algorithm source.
+    ///
+    /// Motor names come from `face.toml`; omitted motors are released. Every
+    /// target is validated before any control state changes.
+    pub fn set_algorithm_targets(
+        &self,
+        normalized: &BTreeMap<String, f32>,
+    ) -> Result<RuntimeState> {
+        let mut targets = [None; MOTOR_COUNT];
+        for (name, &value) in normalized {
+            let channel = self
+                .config
+                .channels
+                .iter()
+                .find(|channel| channel.name == *name)
+                .with_context(|| format!("unknown motor {name:?}"))?;
+            targets[channel.id] = Some(channel.logical_from_normalized(value)?);
+        }
+
+        let mut state = self.lock();
+        state.set_algorithm_targets(targets);
+        Ok(state.runtime_state())
+    }
+
+    /// Releases every algorithm target and records why it was released.
+    pub fn release_algorithm(&self, reason: AlgorithmReleaseReason) -> Result<RuntimeState> {
+        let mut state = self.lock();
+        state.release_algorithm(reason)?;
+        Ok(state.runtime_state())
+    }
+
     pub fn center_all(&self) -> Result<RuntimeState> {
         self.apply_pose(library::NEUTRAL)
     }
@@ -422,10 +599,12 @@ impl ControlService {
         let library = self.library()?;
         let pose = library.pose(name)?;
         let mut state = self.lock();
-        state.set_manual_targets(pose)?;
-        state.log_event(Event::PoseApplied {
-            name: name.to_string(),
-        })?;
+        state.set_manual_targets_with_event(
+            pose,
+            Some(Event::PoseApplied {
+                name: name.to_string(),
+            }),
+        )?;
         Ok(state.runtime_state())
     }
 
@@ -516,6 +695,7 @@ fn run_heartbeat(state: &Mutex<InnerState>, socket: &UdpSocket) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
     use super::*;
@@ -556,13 +736,17 @@ mod tests {
     }
 
     fn events(session_dir: &Path) -> Vec<String> {
+        event_values(session_dir)
+            .into_iter()
+            .map(|value| value["event"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn event_values(session_dir: &Path) -> Vec<serde_json::Value> {
         std::fs::read_to_string(session_dir.join("events.jsonl"))
             .unwrap()
             .lines()
-            .map(|line| {
-                let value: serde_json::Value = serde_json::from_str(line).unwrap();
-                value["event"].as_str().unwrap().to_string()
-            })
+            .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     }
 
@@ -665,22 +849,43 @@ mod tests {
     #[test]
     fn slider_overrides_one_motor_while_playback_continues() {
         let (mut state, _dir) = connected_state();
+        let dir = session_dir(&state);
         let start = Instant::now();
         state.start_playback(raise_sequence(), start).unwrap();
         state.set_manual_target(0, 70.0).unwrap();
+        state.set_manual_target(0, 71.0).unwrap();
 
         let record = tick_at(&mut state, start, 0.5);
         assert_eq!(
             record.owners[..2],
             [Some(Source::Manual), Some(Source::Playback)]
         );
-        assert_eq!(record.target_logical[..2], [70.0, 95.0]);
+        assert_eq!(record.target_logical[..2], [71.0, 95.0]);
 
         // Releasing hands the motor back to the running sequence.
         state.release_manual(Some(0)).unwrap();
         let record = tick_at(&mut state, start, 0.75);
         assert_eq!(record.owners[0], Some(Source::Playback));
         assert_eq!(record.target_logical[0], 100.0);
+
+        tick_at(&mut state, start, 1.0);
+        let values = event_values(&dir);
+        assert_eq!(
+            values
+                .iter()
+                .map(|value| value["event"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "playbackStarted",
+                "manualOverrideStarted",
+                "manualOverrideReleased",
+                "playbackFinished"
+            ]
+        );
+        assert_eq!(
+            values[3]["manualOverrides"],
+            serde_json::json!(["motor_00"])
+        );
     }
 
     #[test]
@@ -712,10 +917,16 @@ mod tests {
         assert_eq!(state.target_logical[0], 85.0);
 
         state.close_link().unwrap();
+        let names = events(&dir);
+        assert_eq!(&names[..2], ["playbackStarted", "playbackStopped"]);
         assert_eq!(
-            events(&dir),
-            ["playbackStarted", "playbackStopped", "disconnected"]
+            names
+                .iter()
+                .filter(|event| event.as_str() == "manualOverrideStarted")
+                .count(),
+            MOTOR_COUNT
         );
+        assert_eq!(names.last().unwrap(), "disconnected");
     }
 
     #[test]
@@ -725,5 +936,86 @@ mod tests {
         state.release_manual(None).unwrap();
         assert_eq!(state.owners[0], None);
         assert_eq!(state.target_logical[0], 70.0);
+    }
+
+    #[test]
+    fn source_priority_falls_back_from_manual_to_playback_to_algorithm() {
+        let (mut state, _dir) = connected_state();
+        let mut algorithm = [None; MOTOR_COUNT];
+        algorithm[0] = Some(110.0);
+        state.set_algorithm_targets(algorithm);
+
+        let start = Instant::now();
+        state.start_playback(raise_sequence(), start).unwrap();
+        state.set_manual_target(0, 70.0).unwrap();
+        assert_eq!(
+            tick_at(&mut state, start, 0.5).owners[0],
+            Some(Source::Manual)
+        );
+
+        state.release_manual(Some(0)).unwrap();
+        assert_eq!(
+            tick_at(&mut state, start, 0.75).owners[0],
+            Some(Source::Playback)
+        );
+
+        let record = tick_at(&mut state, start, 1.0);
+        assert_eq!(record.owners[0], Some(Source::Algorithm));
+        assert_eq!(record.target_logical[0], 110.0);
+    }
+
+    #[test]
+    fn algorithm_snapshot_validation_is_atomic() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = FaceConfig {
+            channels: channels(),
+            sha256: "0".repeat(64),
+            text: String::new(),
+        };
+        let service = ControlService::new(config, dir.path().into(), dir.path().into()).unwrap();
+
+        assert!(service.algorithm_connected("").is_err());
+        assert!(service.algorithm_connected("contains spaces").is_err());
+        assert!(service.algorithm_connected(&"a".repeat(65)).is_err());
+
+        let valid = BTreeMap::from([("motor_00".to_string(), 0.5)]);
+        let state = service.set_algorithm_targets(&valid).unwrap();
+        assert_eq!(state.owners[0], Some(Source::Algorithm));
+        assert_eq!(state.target_logical[0], 100.0);
+
+        let invalid =
+            BTreeMap::from([("motor_01".to_string(), -0.5), ("unknown".to_string(), 0.0)]);
+        assert!(service.set_algorithm_targets(&invalid).is_err());
+        let state = service.runtime_state();
+        assert_eq!(state.owners[0], Some(Source::Algorithm));
+        assert_eq!(state.owners[1], None);
+
+        let state = service.set_algorithm_targets(&BTreeMap::new()).unwrap();
+        assert_eq!(state.owners[0], None);
+        assert_eq!(state.target_logical[0], 100.0);
+    }
+
+    #[test]
+    fn algorithm_lifecycle_is_recorded_without_logging_every_target() {
+        let (mut state, _dir) = connected_state();
+        let dir = session_dir(&state);
+        state
+            .log_event(Event::AlgorithmConnected {
+                client_id: "model-a".into(),
+            })
+            .unwrap();
+        let mut targets = [None; MOTOR_COUNT];
+        targets[0] = Some(100.0);
+        state.set_algorithm_targets(targets);
+        state
+            .release_algorithm(AlgorithmReleaseReason::TimedOut)
+            .unwrap();
+
+        let values = event_values(&dir);
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0]["event"], "algorithmConnected");
+        assert_eq!(values[0]["clientId"], "model-a");
+        assert_eq!(values[1]["event"], "algorithmReleased");
+        assert_eq!(values[1]["reason"], "timedOut");
     }
 }

@@ -14,6 +14,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
 pub enum Source {
     Manual,
     Playback,
+    Algorithm,
 }
 
 impl Serialize for Source {

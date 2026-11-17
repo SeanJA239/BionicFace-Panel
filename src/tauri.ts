@@ -22,7 +22,7 @@ export type TransportStatus = {
   heartbeatHz: number;
 };
 
-export type Source = "manual" | "playback";
+export type Source = "manual" | "playback" | "algorithm";
 
 export type PlaybackStatus = {
   sequence: string;

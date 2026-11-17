@@ -9,12 +9,13 @@ use crate::protocol::Source;
 
 impl Source {
     /// Highest priority first. Operator input outranks automated sources.
-    pub const BY_PRIORITY: [Source; 2] = [Source::Manual, Source::Playback];
+    pub const BY_PRIORITY: [Source; 3] = [Source::Manual, Source::Playback, Source::Algorithm];
 
     pub fn name(self) -> &'static str {
         match self {
             Source::Manual => "manual",
             Source::Playback => "playback",
+            Source::Algorithm => "algorithm",
         }
     }
 
@@ -49,6 +50,15 @@ impl Arbiter {
         self.claims[source.index()] = [None; MOTOR_COUNT];
     }
 
+    /// Atomically replaces every claim held by `source`.
+    pub fn replace_all(&mut self, source: Source, claims: [Option<f32>; MOTOR_COUNT]) {
+        self.claims[source.index()] = claims;
+    }
+
+    pub fn is_claimed(&self, source: Source, motor_id: usize) -> bool {
+        self.claims[source.index()][motor_id].is_some()
+    }
+
     /// The winning `(source, logical value)` for `motor_id`, if anyone claims it.
     pub fn winner(&self, motor_id: usize) -> Option<(Source, f32)> {
         Source::BY_PRIORITY
@@ -69,6 +79,9 @@ mod tests {
         arbiter.claim(Source::Playback, 0, 100.0);
         assert_eq!(arbiter.winner(0), Some((Source::Playback, 100.0)));
 
+        arbiter.claim(Source::Algorithm, 0, 110.0);
+        assert_eq!(arbiter.winner(0), Some((Source::Playback, 100.0)));
+
         arbiter.claim(Source::Manual, 0, 80.0);
         assert_eq!(arbiter.winner(0), Some((Source::Manual, 80.0)));
         assert_eq!(arbiter.winner(1), None);
@@ -77,6 +90,12 @@ mod tests {
         assert_eq!(arbiter.winner(0), Some((Source::Playback, 100.0)));
 
         arbiter.release_all(Source::Playback);
+        assert_eq!(arbiter.winner(0), Some((Source::Algorithm, 110.0)));
+
+        let mut replacement = [None; MOTOR_COUNT];
+        replacement[1] = Some(70.0);
+        arbiter.replace_all(Source::Algorithm, replacement);
         assert_eq!(arbiter.winner(0), None);
+        assert_eq!(arbiter.winner(1), Some((Source::Algorithm, 70.0)));
     }
 }

@@ -33,7 +33,11 @@ pub struct SessionInfo {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "event", rename_all = "camelCase")]
+#[serde(
+    tag = "event",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Event {
     PoseApplied {
         name: String,
@@ -43,12 +47,38 @@ pub enum Event {
     },
     PlaybackFinished {
         sequence: String,
+        manual_overrides: Vec<String>,
     },
     PlaybackStopped {
         sequence: String,
         reason: StopReason,
+        manual_overrides: Vec<String>,
+    },
+    AlgorithmConnected {
+        client_id: String,
+    },
+    AlgorithmReleased {
+        reason: AlgorithmReleaseReason,
+    },
+    ManualOverrideStarted {
+        motor_id: usize,
+        motor_name: String,
+    },
+    ManualOverrideReleased {
+        motor_id: usize,
+        motor_name: String,
     },
     Disconnected,
+}
+
+/// Why an algorithm source released all of its motor claims.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AlgorithmReleaseReason {
+    ClientRelease,
+    Disconnected,
+    TimedOut,
+    ServerStopped,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -199,14 +229,21 @@ impl SessionLog {
         Ok(())
     }
 
-    pub fn event(&mut self, event: &Event, now: SystemTime, at: Instant) -> Result<()> {
-        let line = EventLine {
-            timestamp_rfc3339: rfc3339(now),
-            monotonic_ns: self.monotonic_ns(at),
-            event,
-        };
-        serde_json::to_writer(&mut self.events, &line)?;
-        self.events.write_all(b"\n")?;
+    /// Writes related events with one file write and flush.
+    pub fn events(&mut self, events: &[Event], now: SystemTime, at: Instant) -> Result<()> {
+        let timestamp_rfc3339 = rfc3339(now);
+        let monotonic_ns = self.monotonic_ns(at);
+        let mut encoded = Vec::new();
+        for event in events {
+            let line = EventLine {
+                timestamp_rfc3339: timestamp_rfc3339.clone(),
+                monotonic_ns,
+                event,
+            };
+            serde_json::to_writer(&mut encoded, &line)?;
+            encoded.push(b'\n');
+        }
+        self.events.write_all(&encoded)?;
         self.events.flush()?;
         Ok(())
     }

@@ -14,4 +14,4 @@ pub use config::{load as load_config, FaceConfig, MotorChannel, MOTOR_COUNT};
 pub use control::{ControlService, PlaybackStatus, RuntimeState, TransportStatus};
 pub use library::{LibrarySummary, SequenceSummary};
 pub use protocol::{Source, UdpControlFrame};
-pub use session_log::SessionInfo;
+pub use session_log::{AlgorithmReleaseReason, SessionInfo};

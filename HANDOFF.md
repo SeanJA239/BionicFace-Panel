@@ -33,14 +33,14 @@ Raspberry Pi（会话校验、看门狗、PCA9685 执行）
 
 ### 2.1 已完成能力
 
-| 阶段               | 状态   | 提交                  | 结果                                                                              |
-| ------------------ | ------ | --------------------- | --------------------------------------------------------------------------------- |
-| 基础安全与控制循环 | 已完成 | `f7cc936`～`92249bd`  | 100 Hz 控制线程、单调帧号、树莓派看门狗、统一 360° `actuation_range`              |
-| 1. 统一配置        | 已完成 | `e09c00d`             | 上位机和树莓派都读取 `config/face.toml`；握手比对 SHA-256；同一时间只接受一个宿主 |
-| 2. 数据记录与回放  | 已完成 | `ddc465b`             | 每次连接独立日志会话、配置快照、姿态库、关键帧序列回放                            |
-| 3. 控制核心拆分    | 已完成 | `9e1831b`、`d606105`  | `face-control` 不依赖 Tauri；图形界面和 `face-ctl` 复用同一核心                   |
-| 4. 多来源仲裁      | 已完成 | `5c4bc2a`             | 按电机仲裁手动与回放来源；手动可临时接管单个电机                                  |
-| 5. Python 算法接入 | 实施中 | `2b15846`、6.2 本提交 | 核心与共享 WebSocket 服务已完成；待接入 Tauri / CLI 宿主和 Python 客户端          |
+| 阶段               | 状态   | 提交                             | 结果                                                                              |
+| ------------------ | ------ | -------------------------------- | --------------------------------------------------------------------------------- |
+| 基础安全与控制循环 | 已完成 | `f7cc936`～`92249bd`             | 100 Hz 控制线程、单调帧号、树莓派看门狗、统一 360° `actuation_range`              |
+| 1. 统一配置        | 已完成 | `e09c00d`                        | 上位机和树莓派都读取 `config/face.toml`；握手比对 SHA-256；同一时间只接受一个宿主 |
+| 2. 数据记录与回放  | 已完成 | `ddc465b`                        | 每次连接独立日志会话、配置快照、姿态库、关键帧序列回放                            |
+| 3. 控制核心拆分    | 已完成 | `9e1831b`、`d606105`             | `face-control` 不依赖 Tauri；图形界面和 `face-ctl` 复用同一核心                   |
+| 4. 多来源仲裁      | 已完成 | `5c4bc2a`                        | 按电机仲裁手动与回放来源；手动可临时接管单个电机                                  |
+| 5. Python 算法接入 | 实施中 | `2b15846`、`800abee`、6.3 本提交 | 核心、共享 WebSocket 服务及两个宿主已完成；待提供 Python 客户端                   |
 
 上述提交是从 `fix/alignment` 到 `feat/arbitration` 的连续历史。当前还未合并到 `main`。
 
@@ -49,7 +49,7 @@ Raspberry Pi（会话校验、看门狗、PCA9685 执行）
 - `src-tauri`：桌面宿主。React 通过 Tauri 命令调用 `face-control`，并由本机直接连接树莓派。
 - `crates/face-control`：同步 Rust 库，拥有 100 Hz 心跳线程、配置、仲裁、回放和日志；没有 Tauri 依赖。
 - `crates/face-control-server`：共享异步 WebSocket 输入服务，负责临时令牌鉴权、单算法客户端、协议校验和 500 ms 目标超时；持有同一个 `Arc<ControlService>`，不复制控制状态。
-- `crates/face-ctl`：无界面短任务宿主，可执行一个姿态或序列，完成后退出；目前不是常驻服务。
+- `crates/face-ctl`：无界面宿主，可执行姿态 / 序列，或用 `serve` 常驻运行算法输入服务。
 - `raspi`：Python 3.11+ 执行器，负责握手、单宿主会话、UDP 帧校验、PCA9685 输出和 0.5 秒链路看门狗。
 
 ### 2.3 配置与同步
@@ -90,7 +90,7 @@ Manual > Playback > Algorithm
 
 截至当前提交，最近一次完整检查结果为：
 
-- Rust：`cargo fmt --all --check`、workspace Clippy、32 个 `face-control` 测试和 2 个 `face-control-server` WebSocket 集成测试通过。
+- Rust：`cargo fmt --all --check`、workspace Clippy、32 个 `face-control` 测试、2 个 `face-control-server` WebSocket 集成测试及 3 个宿主边界 / 生命周期测试通过。
 - Python：Ruff、23 个 pytest 测试通过。
 - TypeScript：Biome、`tsc`、Vite build 通过。
 - 端到端：使用假的 `ServoKit` 验证过配置握手、单宿主互斥、`bye`、看门狗、姿态 / 回放、会话日志及逐电机 owner。
@@ -320,7 +320,7 @@ commit：`feat(control): add normalized algorithm targets`
 
 ### 6.3 接入两个宿主
 
-建议 commit：`feat(host): expose algorithm input from panel and face-ctl`
+状态：已完成，commit `feat(host): expose algorithm input from panel and face-ctl`。
 
 Tauri：
 
@@ -349,6 +349,16 @@ cargo run -p face-ctl -- \
 - 分机模式在显式开启 LAN 后通过界面电脑的局域网 IP 控制。
 - 未开启 LAN 时，其他机器不能建立连接。
 - Tauri 和 `face-ctl serve` 均生成相同的日志与 owner 语义。
+
+实现补充：
+
+- 桌面端重新连接或断开树莓派前会先停止算法输入；未连接树莓派时后端拒绝启动服务。
+- 连接、断开、服务启停和应用退出共用一个宿主操作锁；窗口退出会等待服务 shutdown，再向树莓派发送 `bye`。
+- 桌面端使用 `127.0.0.1` / `0.0.0.0` 明确区分本机和 LAN 模式，端口由用户设置。
+- `face-ctl serve` 默认 `127.0.0.1:7000`；非回环地址缺少 `--lan` 时在连接树莓派前拒绝启动。
+- `ServerHandle` 被意外丢弃时也会发出停止信号；正常 Tauri 停止、断开和 CLI `Ctrl+C` 仍显式等待 shutdown 完成，CLI 的 `serve` 从配置加载和 Pi 握手前就开始监听中断。
+- 普通状态轮询不返回令牌；令牌只在启动结果或用户显式 Reveal / Copy 时交给主 WebView，界面默认遮蔽。Tauri 生产 / 开发 WebView 均启用 CSP。
+- React 状态轮询使用串行 `setTimeout`，并以 generation 丢弃与启停操作交错的旧响应。
 
 ### 6.4 提供纯 Python 客户端
 
@@ -484,4 +494,4 @@ cargo test --workspace
 
 ## 11. 下一步
 
-下一步从第 6.3 节开始，将共享服务接入 Tauri 和 `face-ctl serve` 两个宿主。接入时不复制服务逻辑：两个宿主都持有同一个 `Arc<ControlService>`，负责决定监听地址、展示临时令牌，并在树莓派断开或进程退出时调用显式 shutdown。
+下一步从第 6.4 节开始，实现纯 Python 同步客户端及示例。服务端协议、Tauri 和 `face-ctl serve` 已可用；Python 包只负责连接、握手、完整快照、ack、主动释放和关闭，不承载仲裁或标定逻辑。

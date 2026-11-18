@@ -2,10 +2,12 @@
 name = "face-ctl"
 version = "0.1.0"
 edition = "2021"
-description = "Headless BionicFace host: play sequences and poses without the panel UI"
+description = "Headless BionicFace host for poses, sequences, and algorithm input"
 
 [dependencies]
 anyhow.workspace = true
 clap = { version = "4.6.7", features = ["derive"] }
 face-control = { path = "../face-control" }
+face-control-server = { version = "0.1.0", path = "../face-control-server" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "sync"] }
 tracing-subscriber.workspace = true

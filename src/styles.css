@@ -40,6 +40,11 @@ button.secondary {
   color: #dbeafe;
 }
 
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 #root {
   min-height: 100vh;
 }
@@ -418,10 +423,242 @@ h2 {
   background: rgba(59, 130, 246, 0.2);
 }
 
+.owner-badge.algorithm {
+  background: rgba(34, 197, 94, 0.18);
+}
+
 .owner-badge .release {
   padding: 0 4px;
   min-width: 0;
   background: transparent;
   color: inherit;
   border: none;
+}
+
+.algorithm-panel {
+  position: relative;
+  overflow: hidden;
+}
+
+.algorithm-panel::after {
+  position: absolute;
+  content: "";
+  width: 180px;
+  height: 180px;
+  right: -90px;
+  top: -110px;
+  border-radius: 50%;
+  background: rgba(34, 197, 94, 0.12);
+  filter: blur(26px);
+  pointer-events: none;
+}
+
+.service-light {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #94a3b8;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.service-light::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #64748b;
+}
+
+.service-light.online {
+  color: #86efac;
+}
+
+.service-light.online::before,
+.live-dot {
+  background: #22c55e;
+  box-shadow: 0 0 14px rgba(34, 197, 94, 0.68);
+}
+
+.algorithm-config {
+  display: grid;
+  grid-template-columns: minmax(100px, 0.45fr) minmax(210px, 1fr);
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.compact-field,
+.lan-toggle {
+  min-height: 62px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 16px;
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.compact-field {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+}
+
+.compact-field span,
+.lan-toggle small,
+.algorithm-address span,
+.token-row span {
+  color: #94a3b8;
+  font-size: 0.78rem;
+}
+
+.compact-field input {
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: #f8fafc;
+  font-weight: 700;
+  text-align: right;
+}
+
+.lan-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+}
+
+.lan-toggle input {
+  width: 18px;
+  height: 18px;
+  accent-color: #22c55e;
+}
+
+.lan-toggle span {
+  display: flex;
+  flex-direction: column;
+  color: #e2e8f0;
+  font-size: 0.88rem;
+}
+
+.algorithm-actions {
+  grid-column: 1 / -1;
+}
+
+.algorithm-runtime {
+  display: grid;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.algorithm-address,
+.token-row,
+.client-strip,
+.algorithm-empty {
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 16px;
+  background: rgba(2, 6, 23, 0.55);
+}
+
+.algorithm-address,
+.token-row {
+  padding: 12px 14px;
+}
+
+.token-row > .token-actions {
+  flex-direction: row;
+  gap: 8px;
+}
+
+.token-actions button {
+  padding: 0.7rem 0.9rem;
+}
+
+.algorithm-address,
+.token-row > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.algorithm-address code,
+.token-row code {
+  overflow: hidden;
+  color: #bae6fd;
+  font-size: 0.8rem;
+  text-overflow: ellipsis;
+}
+
+.token-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+}
+
+.client-strip {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 14px;
+}
+
+.live-dot,
+.warning-dot {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.warning-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.55);
+}
+
+.client-strip div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.client-strip strong {
+  color: #f8fafc;
+  font-size: 0.88rem;
+}
+
+.client-strip small {
+  color: #94a3b8;
+  line-height: 1.4;
+}
+
+.algorithm-empty,
+.algorithm-error {
+  margin: 18px 0 0;
+  padding: 14px;
+  color: #94a3b8;
+  font-size: 0.86rem;
+}
+
+.algorithm-error {
+  border-left: 2px solid #fb7185;
+  color: #fecdd3;
+}
+
+@media (max-width: 520px) {
+  .algorithm-config {
+    grid-template-columns: 1fr;
+  }
+
+  .token-row {
+    grid-template-columns: 1fr;
+  }
+
+  .token-row > .token-actions {
+    flex-wrap: wrap;
+  }
 }

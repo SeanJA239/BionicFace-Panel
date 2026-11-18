@@ -60,6 +60,18 @@ export type LibrarySummary = {
   sequences: { name: string; repeat: number; durationS: number }[];
 };
 
+export type AlgorithmInputStatus = {
+  running: boolean;
+  listen: string | null;
+  token: string | null;
+  client: {
+    clientId: string;
+    timedOut: boolean;
+    lastValidTargetAgoMs: number | null;
+  } | null;
+  lastError: string | null;
+};
+
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 async function safeInvoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -128,4 +140,23 @@ export async function playSequence(name: string): Promise<RuntimeState> {
 
 export async function stopPlayback(): Promise<RuntimeState> {
   return safeInvoke("stop_playback");
+}
+
+export async function startAlgorithmInput(
+  lan: boolean,
+  port: number,
+): Promise<AlgorithmInputStatus> {
+  return safeInvoke("start_algorithm_input", { lan, port });
+}
+
+export async function stopAlgorithmInput(): Promise<void> {
+  return safeInvoke("stop_algorithm_input");
+}
+
+export async function getAlgorithmInputStatus(): Promise<AlgorithmInputStatus> {
+  return safeInvoke("get_algorithm_input_status");
+}
+
+export async function getAlgorithmInputToken(): Promise<string | null> {
+  return safeInvoke("get_algorithm_input_token");
 }

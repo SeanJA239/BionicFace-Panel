@@ -51,7 +51,7 @@
 
 ### 3. 算法输入服务
 
-算法接入正在按独立边界开发。共享服务位于 [crates/face-control-server](crates/face-control-server)，通过带临时令牌鉴权的 WebSocket 接收 `[-1, 1]` 归一化完整快照，再调用同一个 `face-control` 核心参与 `Manual > Playback > Algorithm` 仲裁。该服务尚未接入桌面宿主和 `face-ctl`，当前不能从 UI 启动。
+共享服务位于 [crates/face-control-server](crates/face-control-server)，通过带临时令牌鉴权的 WebSocket 接收 `[-1, 1]` 归一化完整快照，再调用同一个 `face-control` 核心参与 `Manual > Playback > Algorithm` 仲裁。桌面端和 `face-ctl serve` 都可作为宿主；服务默认只监听本机，局域网监听必须显式开启。
 
 ### 4. 树莓派执行器
 
@@ -168,9 +168,18 @@ PC -> Pi: {"type": "bye"}   # 断开时发送：树莓派立即结束会话并�
 ```bash
 cargo run -p face-ctl -- --pi 192.168.1.50:6000 play smile-cycle
 cargo run -p face-ctl -- --pi 192.168.1.50:6000 pose smile --hold 2
+cargo run -p face-ctl -- --pi 192.168.1.50:6000 serve
 ```
 
 默认读取 `config/face.toml`（及同目录的 `poses.toml`、`sequences.toml`），日志写到 `./logs/`。
+
+`serve` 默认监听 `127.0.0.1:7000` 并输出本次启动的临时令牌。只有可信局域网确实需要从另一台机器连接时，才显式允许非回环监听：
+
+```bash
+cargo run -p face-ctl -- \
+  --pi 192.168.1.50:6000 \
+  serve --listen 0.0.0.0:7000 --lan
+```
 
 ## 逻辑角度与物理角度
 

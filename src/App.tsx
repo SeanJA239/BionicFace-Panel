@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlgorithmPanel } from "./AlgorithmPanel";
 import { LibraryPanel } from "./LibraryPanel";
 import {
+  type AlgorithmInputStatus,
   applyPose,
   centerAll,
   connectPi,
   disconnectPi,
+  getAlgorithmInputStatus,
+  getAlgorithmInputToken,
   getLastFrame,
   getLibrary,
   getMotorChannels,
@@ -16,12 +20,21 @@ import {
   releaseManual,
   savePose,
   setMotorTarget,
+  startAlgorithmInput,
+  stopAlgorithmInput,
   stopPlayback,
   type UdpControlFrame,
 } from "./tauri";
 
 const DEFAULT_ENDPOINT = "192.168.1.50:6000";
 const POLL_INTERVAL_MS = 100;
+const STOPPED_ALGORITHM: AlgorithmInputStatus = {
+  running: false,
+  listen: null,
+  token: null,
+  client: null,
+  lastError: null,
+};
 
 function App() {
   const [endpoint, setEndpoint] = useState(DEFAULT_ENDPOINT);
@@ -29,7 +42,9 @@ function App() {
   const [runtime, setRuntime] = useState<RuntimeState | null>(null);
   const [library, setLibrary] = useState<LibrarySummary | null>(null);
   const [lastFrame, setLastFrame] = useState<UdpControlFrame | null>(null);
+  const [algorithm, setAlgorithm] = useState<AlgorithmInputStatus>(STOPPED_ALGORITHM);
   const [status, setStatus] = useState("Loading config...");
+  const algorithmGeneration = useRef(0);
 
   /** Runs a backend call, reporting failures in the status line. */
   const run = useCallback(async (action: () => Promise<void>, done?: string) => {
@@ -48,12 +63,14 @@ function App() {
 
   useEffect(() => {
     run(async () => {
-      const [motorChannels, runtimeState] = await Promise.all([
+      const [motorChannels, runtimeState, algorithmStatus] = await Promise.all([
         getMotorChannels(),
         getRuntimeState(),
+        getAlgorithmInputStatus(),
       ]);
       setChannels(motorChannels);
       setRuntime(runtimeState);
+      setAlgorithm(algorithmStatus);
       if (runtimeState.endpoint) setEndpoint(runtimeState.endpoint);
       setLibrary(await getLibrary());
     }, "Config loaded");
@@ -62,26 +79,51 @@ function App() {
   const connected = Boolean(runtime?.endpoint);
   useEffect(() => {
     if (!connected) return;
-    const timer = setInterval(() => {
-      run(async () => {
-        const [state, frame] = await Promise.all([getRuntimeState(), getLastFrame()]);
-        setRuntime(state);
-        setLastFrame(frame);
-      });
-    }, POLL_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [connected, run]);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      const generation = algorithmGeneration.current;
+      try {
+        const [state, frame, algorithmStatus] = await Promise.all([
+          getRuntimeState(),
+          getLastFrame(),
+          getAlgorithmInputStatus(),
+        ]);
+        if (!cancelled && generation === algorithmGeneration.current) {
+          setRuntime(state);
+          setLastFrame(frame);
+          setAlgorithm((current) =>
+            algorithmStatus.running && !algorithmStatus.token
+              ? { ...algorithmStatus, token: current.token }
+              : algorithmStatus,
+          );
+        }
+      } catch (error) {
+        if (!cancelled && generation === algorithmGeneration.current) setStatus(String(error));
+      }
+      if (!cancelled) timer = setTimeout(poll, POLL_INTERVAL_MS);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [connected]);
 
   const handleConnect = () =>
     run(async () => {
+      algorithmGeneration.current += 1;
       await connectPi(endpoint);
       setRuntime(await getRuntimeState());
+      setAlgorithm(await getAlgorithmInputStatus());
     }, `Connected to ${endpoint}`);
 
   const handleDisconnect = () =>
     run(async () => {
+      algorithmGeneration.current += 1;
       await disconnectPi();
       setRuntime(await getRuntimeState());
+      setAlgorithm(await getAlgorithmInputStatus());
     }, "Disconnected");
 
   const handleSliderChange = (motorId: number, value: number) =>
@@ -231,6 +273,37 @@ function App() {
             run(async () => setRuntime(await playSequence(name)), `Playing ${name}`)
           }
           onStop={() => run(async () => setRuntime(await stopPlayback()), "Playback stopped")}
+        />
+
+        <AlgorithmPanel
+          connected={connected}
+          status={algorithm}
+          onStart={(lan, port) =>
+            run(async () => {
+              algorithmGeneration.current += 1;
+              setAlgorithm(await startAlgorithmInput(lan, port));
+            }, "Algorithm input started")
+          }
+          onStop={() =>
+            run(async () => {
+              algorithmGeneration.current += 1;
+              await stopAlgorithmInput();
+              setAlgorithm(await getAlgorithmInputStatus());
+            }, "Algorithm input stopped")
+          }
+          onRevealToken={async () => {
+            const token = await getAlgorithmInputToken();
+            setAlgorithm((current) => ({ ...current, token }));
+            return token;
+          }}
+          onCopyToken={() =>
+            run(async () => {
+              const token = algorithm.token ?? (await getAlgorithmInputToken());
+              if (!token) throw new Error("Algorithm input is not running");
+              await navigator.clipboard.writeText(token);
+              setAlgorithm((current) => ({ ...current, token }));
+            }, "Token copied")
+          }
         />
 
         <article className="panel">

@@ -529,6 +529,28 @@ npm run tauri dev
 - 调整 32 个电机滑条
 - 查看上位机本地日志
 
+### 14.4 启动算法输入
+
+连接树莓派后，在桌面端「Algorithm input」区设置端口并点击「Start input」。默认只监听 `127.0.0.1`，适合同一台电脑上的 Python 算法；界面会显示 WebSocket 地址、临时令牌、客户端状态和最近目标状态。
+
+算法运行在另一台可信局域网电脑时，先开启「Allow trusted LAN」再启动。此时服务监听所有网卡，未使用 TLS，禁止直接暴露到公网；不可信网络应使用 VPN 或 SSH 隧道。
+
+无界面模式可使用：
+
+```bash
+cargo run -p face-ctl -- --pi 192.168.1.50:6000 serve
+```
+
+跨机器监听必须同时提供非回环地址和 `--lan`：
+
+```bash
+cargo run -p face-ctl -- \
+  --pi 192.168.1.50:6000 \
+  serve --listen 0.0.0.0:7000 --lan
+```
+
+`face-ctl` 会输出 WebSocket 地址和本次启动的临时令牌。按 `Ctrl+C` 时先停止算法输入，再断开树莓派并结束日志会话。
+
 ## 15. 常见问题排查
 
 ### 15.1 Tauri 构建时报 icon 错误

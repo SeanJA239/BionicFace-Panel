@@ -73,7 +73,7 @@ pub struct ServerHandle {
     local_addr: SocketAddr,
     token: String,
     shutdown: watch::Sender<bool>,
-    task: JoinHandle<Result<(), ServerError>>,
+    task: Option<JoinHandle<Result<(), ServerError>>>,
     status: Arc<Mutex<StatusState>>,
 }
 
@@ -95,10 +95,19 @@ impl ServerHandle {
             .get()
     }
 
-    pub async fn shutdown(self) -> Result<(), ServerError> {
+    pub async fn shutdown(mut self) -> Result<(), ServerError> {
         let _ = self.shutdown.send(true);
-        self.task.await??;
+        self.task
+            .take()
+            .expect("server task is present until shutdown")
+            .await??;
         Ok(())
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
     }
 }
 
@@ -267,7 +276,7 @@ pub async fn start(
         local_addr,
         token,
         shutdown,
-        task,
+        task: Some(task),
         status,
     })
 }

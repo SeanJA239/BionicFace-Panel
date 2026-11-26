@@ -1,7 +1,7 @@
 """UDP message parsing, host session and link watchdog for the servo executor.
 
 PC -> Pi:  {"type": "hello"}
-           {"type": "frame", "frameId": ..., "angles": [32 numbers], ...}
+           {"type": "frame", "frameId": ..., "angles": [33 numbers], ...}
            {"type": "bye"}  (ends the session; the watchdog covers a lost bye)
 Pi -> PC:  {"type": "welcome", "accepted": bool, "configHash": "<sha256 of face.toml>"}
 """
@@ -12,7 +12,7 @@ import json
 import math
 from dataclasses import dataclass
 
-MOTOR_COUNT = 32
+MOTOR_COUNT = 33
 
 Address = tuple[str, int]
 

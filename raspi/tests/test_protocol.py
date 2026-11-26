@@ -13,7 +13,7 @@ def test_parse_message_accepts_hello_and_frame():
     assert parse_message(b'{"type": "bye"}') == Bye()
     angles = [90] * MOTOR_COUNT
     angles[3] = 45.5
-    assert parse_message(frame(angles)) == Frame([90.0] * 3 + [45.5] + [90.0] * 28)
+    assert parse_message(frame(angles)) == Frame([90.0] * 3 + [45.5] + [90.0] * (MOTOR_COUNT - 4))
 
 
 @pytest.mark.parametrize(

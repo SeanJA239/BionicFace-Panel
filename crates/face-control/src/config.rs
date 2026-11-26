@@ -7,7 +7,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const MOTOR_COUNT: usize = 32;
+pub const MOTOR_COUNT: usize = 33;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -209,7 +209,7 @@ fn parse(text: &str) -> Result<Vec<MotorChannel>> {
         });
     }
 
-    // 32 unique in-range ids fill every slot, so this cannot fail.
+    // MOTOR_COUNT unique in-range ids fill every slot, so this cannot fail.
     Ok(slots.into_iter().map(Option::unwrap).collect())
 }
 
@@ -237,7 +237,7 @@ pub(crate) mod tests {
 
     fn toml_with(edit: impl Fn(usize) -> String) -> String {
         let mut text = String::from(
-            "udp_port = 6000\nboard_addresses = [0x40, 0x41]\n\
+            "udp_port = 6000\nboard_addresses = [0x40, 0x41, 0x42]\n\
              actuation_range = 360\nwatchdog_timeout_s = 0.5\n",
         );
         for id in 0..MOTOR_COUNT {
@@ -353,7 +353,7 @@ pub(crate) mod tests {
                 _ => valid(id),
             },
             |id| match id {
-                5 => valid(5).replace("board = 0", "board = 2"),
+                5 => valid(5).replace("board = 0", "board = 3"),
                 _ => valid(id),
             },
             |id| match id {

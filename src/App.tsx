@@ -142,7 +142,7 @@ function App() {
       <section className="hero-card">
         <div>
           <p className="eyebrow">BionicFace Calibration Console</p>
-          <h1>32-channel direct motor control panel</h1>
+          <h1>{channels.length}-channel direct motor control panel</h1>
           <p className="lede">
             Rust applies offset compensation, logical clamp and 100Hz interpolation, then sends UDP
             JSON to the Raspberry Pi executor. Every connection is logged as its own session.

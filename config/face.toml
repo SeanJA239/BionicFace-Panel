@@ -8,269 +8,310 @@ actuation_range = 360
 # Pi releases all servos (PWM off) after this long without a valid frame.
 watchdog_timeout_s = 0.5
 
+# Motors migrated from main's raspi/config.py at 23d6f39 (180-degree scale).
+# Limits, offsets and neutrals are doubled for actuation_range = 360: same pulse width.
+# The comment opening each motor keeps the original 180-degree values.
+
 [[motors]]
-# eyebrow_GUOHUAA0090:1 'eyebrow_right_inner'
+# main: limits (40, 100), neutral 100, offset 3
 id = 0
 name = "eyebrow_right_inner"
 board = 0
 channel = 0
-limits = [170, 210]  # 90-zero
-offset = 3
+limits = [80, 200]
+offset = 6
+neutral = 200
 
 [[motors]]
-# eyebrow_GUOHUAA0090:2 'eyebrow_right_outer'
+# main: limits (80, 120), neutral 105, offset 3
 id = 1
 name = "eyebrow_right_outer"
 board = 0
 channel = 1
-limits = [10, 40]  # 90-zero
-offset = 3
+limits = [160, 240]
+offset = 6
+neutral = 210
 
 [[motors]]
-# eyebrow_GUOHUAA0090:3 'eyebrow_left_inner'
+# main: limits (75, 150), neutral 85, offset 3
 id = 2
 name = "eyebrow_left_inner"
 board = 0
 channel = 2
-limits = [170, 210]  # 90-zero
-offset = 3
+limits = [150, 300]
+offset = 6
+neutral = 170
 
 [[motors]]
-# eyebrow_GUOHUAA0090:4 'eyebrow_left_outer'
+# main: limits (40, 80), neutral 62, offset 3
 id = 3
 name = "eyebrow_left_outer"
 board = 0
 channel = 3
-limits = [10, 40]  # 90-zero
-offset = 3
+limits = [80, 160]
+offset = 6
+neutral = 124
 
 [[motors]]
-# cheek_tendon_GUOHUAA0090:5 'cheek_left_tendon'
+# main: limits (45, 105), neutral 82.5
 id = 4
 name = "cheek_left_tendon"
 board = 0
 channel = 10
-limits = [0, 180]  # 90-zero tendon
+limits = [90, 210]
+neutral = 165
 
 [[motors]]
-# cheek_tendon_GUOHUAA0090:6 'nose_left_tendon'
+# main: limits (75, 105), neutral 90
 id = 5
 name = "nose_left_tendon"
 board = 0
 channel = 11
-limits = [0, 180]  # 90-zero tendon
+limits = [150, 210]
+neutral = 180
 
 [[motors]]
-# cheek_tendon_GUOHUAA0090:7 'nose_right_tendon'
+# main: limits (75, 105), neutral 90
 id = 6
 name = "nose_right_tendon"
 board = 0
 channel = 12
-limits = [0, 180]  # 90-zero tendon
+limits = [150, 210]
+neutral = 180
 
 [[motors]]
-# cheek_tendon_GUOHUAA0090:8 'cheek_right_tendon'
+# main: limits (75, 135), neutral 90
 id = 7
 name = "cheek_right_tendon"
 board = 0
 channel = 13
-limits = [0, 180]  # 90-zero tendon
+limits = [150, 270]
+neutral = 180
 
 [[motors]]
-# eye_horizontal: 90-zero connected to eye_m_shaped_board: 1
+# main: limits (75, 110), neutral 110, offset 5
 id = 8
 name = "eye_horizontal"
 board = 0
 channel = 4
-limits = [0, 180]  # 90-zero
-offset = 5
+limits = [150, 220]
+offset = 10
+neutral = 220
 
 [[motors]]
-# eye_left_upper
+# main: limits (35, 150), neutral 118
 id = 9
 name = "eye_left_upper"
 board = 0
 channel = 5
-limits = [60, 135]
+limits = [70, 300]
+neutral = 236
 
 [[motors]]
-# eye_left_lower
+# main: limits (60, 175), neutral 108.5
 id = 10
 name = "eye_left_lower"
 board = 0
 channel = 6
-limits = [60, 135]
+limits = [120, 350]
+neutral = 217
 
 [[motors]]
-# eye_right_upper
+# main: limits (45, 110), neutral 89
 id = 11
 name = "eye_right_upper"
 board = 0
 channel = 7
-limits = [60, 135]
+limits = [90, 220]
+neutral = 178
 
 [[motors]]
-# eye_right_lower
+# main: limits (0, 135), neutral 97.5
 id = 12
 name = "eye_right_lower"
 board = 0
 channel = 8
-limits = [60, 135]
+limits = [0, 270]
+neutral = 195
 
 [[motors]]
-# eye_vertical: 90-mid
+# main: limits (30, 135), neutral 105, offset 5
 id = 13
 name = "eye_vertical"
 board = 0
 channel = 9
-limits = [90, 120]
-offset = 5
+limits = [60, 270]
+offset = 10
+neutral = 210
 
 [[motors]]
-# mouth_MG90S: 1 'upper_lip_left'
+# main: limits (45, 105), neutral 90
 id = 14
 name = "upper_lip_left"
 board = 1
 channel = 0
-limits = [75, 105]  # 90-mid
+limits = [90, 210]
+neutral = 180
 
 [[motors]]
-# mouth_MG90S: 11 'upper_lip_mid'
+# main: limits (90, 150), neutral 105
 id = 15
 name = "upper_lip_mid"
 board = 1
 channel = 1
-limits = [90, 120]  # 90-zero
+limits = [180, 300]
+neutral = 210
 
 [[motors]]
-# mouth_MG90S: 10 'upper_lip_right'
+# main: limits (75, 135), neutral 88
 id = 16
 name = "upper_lip_right"
 board = 1
 channel = 2
-limits = [75, 105]  # 90-mid
+limits = [150, 270]
+neutral = 176
 
 [[motors]]
-# mouth_MG90S: 8 'mouth_right_corner_upper'
+# main: limits (0, 90), neutral 46
 id = 17
 name = "mouth_right_corner_upper"
 board = 1
 channel = 3
-limits = [30, 50]  # 90-mid
+limits = [0, 180]
+neutral = 92
 
 [[motors]]
-# mouth_MG90S: 9 'mouth_right_corner_lower'
+# main: limits (90, 130), neutral 115.5
 id = 18
 name = "mouth_right_corner_lower"
 board = 1
 channel = 4
-limits = [90, 130]  # 90-mid
+limits = [180, 260]
+neutral = 231
 
 [[motors]]
-# mouth_MG90S: 6 'mouth_left_corner_upper'
+# main: limits (70, 170), neutral 130
 id = 19
 name = "mouth_left_corner_upper"
 board = 1
 channel = 5
-limits = [30, 50]  # 90-mid
+limits = [140, 340]
+neutral = 260
 
 [[motors]]
-# mouth_MG90S: 7 'mouth_left_corner_lower'
+# main: limits (90, 150), neutral 110
 id = 20
 name = "mouth_left_corner_lower"
 board = 1
 channel = 6
-limits = [90, 130]  # 90-mid
+limits = [180, 300]
+neutral = 220
 
 [[motors]]
-# mouth_MG90S: 18 'lower_lip_left'
+# main: limits (80, 120), neutral 85, offset 3
 id = 21
 name = "lower_lip_left"
 board = 1
 channel = 7
-limits = [80, 90]  # 90-rand
-offset = 3
+limits = [160, 240]
+offset = 6
+neutral = 170
 
 [[motors]]
-# mouth_MG90S: 17 'lower_lip_right'
+# main: limits (90, 120), neutral 90, offset 3
 id = 22
 name = "lower_lip_right"
 board = 1
 channel = 8
-limits = [90, 100]  # 90-rand
-offset = 3
+limits = [180, 240]
+offset = 6
+neutral = 180
 
 [[motors]]
-# mouth_MG90S: 23 'lower_lip_mid_tendon'
+# main: limits (15, 125), neutral 85
 id = 23
 name = "lower_lip_mid_tendon"
 board = 1
 channel = 9
-limits = [85, 95]  # 90-mid
+limits = [30, 250]
+neutral = 170
 
 [[motors]]
-# mouth_MG90S: 16 'jaw_horizontal'
+# main: limits (60, 120), neutral 89.5, offset 10
 id = 24
 name = "jaw_horizontal"
 board = 1
 channel = 10
-limits = [60, 120]  # 90-zero-r
-offset = 10
+limits = [120, 240]
+offset = 20
+neutral = 179
 
 [[motors]]
-# KS3518: 1 'jaw_right_upper'
+# main: limits (75, 110), neutral 102.5
 id = 25
 name = "jaw_right_upper"
 board = 1
 channel = 11
-limits = [0, 180]
+limits = [150, 220]
+neutral = 205
 
 [[motors]]
-# mouth_MG90S: 2 'jaw_right_lower'
+# main: limits (60, 135), neutral 135
 id = 26
 name = "jaw_right_lower"
 board = 1
 channel = 12
-limits = [0, 180]
+limits = [120, 270]
+neutral = 270
 
 [[motors]]
-# mouth_GUOHUAA0090: 1 'jaw_left'
+# main: limits (45, 120), neutral 75
 id = 27
 name = "jaw_left"
 board = 1
 channel = 13
-limits = [0, 180]
+limits = [90, 240]
+neutral = 150
 
 [[motors]]
-# mouth_MG90S: 12 'tongue_upper'
+# main: limits (75, 105), neutral 79.5
 id = 28
 name = "tongue_upper"
-board = 1
-channel = 14
-limits = [255, 285]  # 90-mid-r
+# retired on main: no output, id kept
+limits = [150, 210]
+neutral = 159
 
 [[motors]]
-# mouth_MG90S: 21 'tongue_lower'
+# main: limits (75, 105), neutral 79
 id = 29
 name = "tongue_lower"
-board = 1
-channel = 15
-limits = [75, 105]
+# retired on main: no output, id kept
+limits = [150, 210]
+neutral = 158
 
 [[motors]]
-# neck_KS3518: 1 'neck_left'
+# main: limits (75, 105), neutral 93.5
 id = 30
 name = "neck_left"
 board = 0
 channel = 14
-limits = [0, 180]
-enabled = false  # neck redesign in progress
+limits = [150, 210]
+neutral = 187
 
 [[motors]]
-# neck_KS3518: 2 'neck_right'
+# main: limits (75, 105), neutral 95.5
 id = 31
 name = "neck_right"
 board = 0
 channel = 15
-limits = [0, 180]
-enabled = false  # neck redesign in progress
+limits = [150, 210]
+neutral = 191
+
+[[motors]]
+# main: limits (80, 100), neutral 96.5
+id = 32
+name = "jaw_left_upper"
+board = 1
+channel = 14
+limits = [160, 200]
+neutral = 193

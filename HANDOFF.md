@@ -52,6 +52,7 @@ Raspberry Pi（会话校验、看门狗、PCA9685 执行）
 - `crates/face-ctl`：无界面宿主，可执行姿态 / 序列，或用 `serve` 常驻运行算法输入服务。
 - `raspi`：Python 3.11+ 执行器，负责握手、单宿主会话、UDP 帧校验、PCA9685 输出和 0.5 秒链路看门狗。
 - `clients/python`：纯 Python 同步算法客户端 `bionic_face_client`，只做握手、完整快照、ack、release 和关闭。
+- `tools`：相机锁参与测量工具，以及自建模采集 `collect_dataset.py`。采集器是一个普通算法客户端（`clientId` 为 `collect-dataset`），按 25 Hz 重发完整快照保持控制权，并跟随宿主的 `frames.jsonl` 判断到位：被采通道的 owner 均为 `algorithm` 且 `applied` 与 `Channel.applied_from_normalized` 相差不超过 0.5°。会话目录按 `configSha256` 匹配并要求日志仍在增长。这些工具从 `main` 恢复，相机工具除按本仓库 Ruff 配置重新格式化外未改动；`dataset_browser.py` 改为读取 `target_normalized` 并从中点画 `[-1, 1]` 条形。
 
 ### 2.3 配置与同步
 
@@ -473,6 +474,7 @@ Python client
 - **算法卡住但连接未断**：只有合法目标消息刷新 500 ms 超时，WebSocket 保活不能让陈旧目标永久占用。
 - **宿主竞争**：仍由树莓派单宿主会话拒绝第二个直连宿主；算法客户端不能直接连接树莓派。
 - **360° 标定未完成**：接入算法前必须重新确认所有通道的安全逻辑范围，否则归一化输出虽合法，物理动作仍可能不安全。
+- **`face.toml` 落后于 `main` 的真机标定**：本分支从 `fix/alignment` 分出，`main` 在 2026-07 至 09 月的真机标定（ch8 正视 110、ch31 中性 95.5、6 通道静息重定中性、新增 ch32 `jaw_left_upper`、舌头退役、颈部重新启用）都不在 `face.toml` 里，且需要换算到 360° 量程。完成迁移并在真机上复核之前，不要用本分支对真机做随机采样。
 
 ### 9.2 回滚
 
@@ -495,8 +497,8 @@ npm run build
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-.venv/bin/ruff check raspi scripts clients
-.venv/bin/ruff format --check raspi scripts clients
+.venv/bin/ruff check raspi scripts clients tools
+.venv/bin/ruff format --check raspi scripts clients tools
 .venv/bin/pytest
 ```
 

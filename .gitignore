@@ -45,3 +45,7 @@ logs/
 
 # Local Python cache on macOS
 .Python
+
+# Collection output and the downloaded MediaPipe model
+dataset/
+tools/face_landmarker.task

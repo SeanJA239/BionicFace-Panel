@@ -3,9 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 export type MotorChannel = {
   id: number;
   name: string;
-  board: number;
-  channel: number;
-  boardAddress: number;
+  // null for a retired motor: no PCA9685 output is wired to it.
+  board: number | null;
+  channel: number | null;
+  boardAddress: number | null;
   minApplied: number;
   maxApplied: number;
   offset: number;

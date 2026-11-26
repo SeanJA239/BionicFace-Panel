@@ -17,14 +17,9 @@ def write_config(tmp_path, motors_override=None, actuation_range=360):
         "watchdog_timeout_s = 0.5",
     ]
     for motor in motors:
-        lines += [
-            "[[motors]]",
-            f"id = {motor['id']}",
-            f'name = "m{motor["id"]}"',
-            f"board = {motor['board']}",
-            f"channel = {motor['channel']}",
-            f"limits = [{motor['limits'][0]}, {motor['limits'][1]}]",
-        ]
+        lines += ["[[motors]]", f"id = {motor['id']}", f'name = "m{motor["id"]}"']
+        lines += [f"{key} = {motor[key]}" for key in ("board", "channel") if motor[key] is not None]
+        lines.append(f"limits = [{motor['limits'][0]}, {motor['limits'][1]}]")
     path = tmp_path / "face.toml"
     path.write_text("\n".join(lines))
     return path
@@ -46,11 +41,22 @@ def test_load_builds_motor_map_and_hashes_file_bytes(tmp_path):
         {5: {"limits": (120, 60)}},
         {5: {"board": 2}},
         {5: {"board": 0, "channel": 4}},
+        {5: {"channel": None}},
     ],
 )
 def test_load_rejects_inconsistent_configs(tmp_path, override):
     with pytest.raises(ValueError):
         face_config.load(write_config(tmp_path, override))
+
+
+def test_retired_motor_has_no_output_and_frees_its_slot(tmp_path):
+    # Motor 5 is retired; motor 21 is rewired onto its old output (board 0, ch 5).
+    path = write_config(
+        tmp_path, {5: {"board": None, "channel": None}, 21: {"board": 0, "channel": 5}}
+    )
+    config = face_config.load(path)
+    assert config.motor_map[5] is None
+    assert config.motor_map[21] == (0, 5)
 
 
 def test_repo_config_is_valid():

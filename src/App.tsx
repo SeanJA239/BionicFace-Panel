@@ -217,10 +217,16 @@ function App() {
                       #{channel.id} {channel.name}
                     </strong>
                     <span>
-                      board {channel.board} / ch {channel.channel} / offset{" "}
-                      {channel.offset.toFixed(1)}
+                      {channel.board === null
+                        ? "no output"
+                        : `board ${channel.board} / ch ${channel.channel}`}{" "}
+                      / offset {channel.offset.toFixed(1)}
                     </span>
-                    {!channel.enabled ? <span className="channel-badge">disabled</span> : null}
+                    {!channel.enabled ? (
+                      <span className="channel-badge">
+                        {channel.board === null ? "retired" : "disabled"}
+                      </span>
+                    ) : null}
                     {owner ? (
                       <span className={`owner-badge ${owner}`}>
                         {owner}

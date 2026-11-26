@@ -18,8 +18,9 @@ class PiConfig:
     board_addresses: list[int]
     actuation_range: float
     watchdog_timeout_s: float
-    # motor_map[motor_id] == (board index, PCA9685 channel)
-    motor_map: list[tuple[int, int]]
+    # motor_map[motor_id] == (board index, PCA9685 channel), or None for a
+    # retired motor (no board/channel in face.toml) that is never written.
+    motor_map: list[tuple[int, int] | None]
     sha256: str
 
 
@@ -40,10 +41,18 @@ def load(path: Path) -> PiConfig:
             raise ValueError(
                 f"{path}: motor {motor['id']} limits {motor['limits']} outside 0..{actuation_range}"
             )
+        if "board" not in motor and "channel" not in motor:
+            motor_map.append(None)
+            continue
+        if "board" not in motor or "channel" not in motor:
+            raise ValueError(
+                f"{path}: motor {motor['id']} needs both board and channel, or neither"
+            )
         if not 0 <= motor["board"] < len(boards):
             raise ValueError(f"{path}: motor {motor['id']} board {motor['board']} not configured")
         motor_map.append((motor["board"], motor["channel"]))
-    if len(set(motor_map)) != MOTOR_COUNT:
+    wired = [output for output in motor_map if output is not None]
+    if len(set(wired)) != len(wired):
         raise ValueError(f"{path}: two motors share the same board channel")
 
     return PiConfig(

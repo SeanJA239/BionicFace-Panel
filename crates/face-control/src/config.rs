@@ -14,9 +14,10 @@ pub const MOTOR_COUNT: usize = 32;
 pub struct MotorChannel {
     pub id: usize,
     pub name: String,
-    pub board: usize,
-    pub channel: usize,
-    pub board_address: u16,
+    /// `None` for a retired motor: its id stays in every array, nothing is wired to it.
+    pub board: Option<usize>,
+    pub channel: Option<usize>,
+    pub board_address: Option<u16>,
     pub min_applied: f32,
     pub max_applied: f32,
     pub offset: f32,
@@ -100,17 +101,16 @@ struct RawConfig {
 struct RawMotor {
     id: usize,
     name: String,
-    board: usize,
-    channel: usize,
+    /// Omit both `board` and `channel` to retire a motor.
+    board: Option<usize>,
+    channel: Option<usize>,
     limits: [f32; 2],
     #[serde(default)]
     offset: f32,
-    #[serde(default = "enabled_by_default")]
-    enabled: bool,
-}
-
-fn enabled_by_default() -> bool {
-    true
+    /// Applied angle at rest; defaults to the middle of `limits`.
+    neutral: Option<f32>,
+    /// Defaults to true, or false for a retired motor.
+    enabled: Option<bool>,
 }
 
 pub fn load(path: &Path) -> Result<FaceConfig> {
@@ -165,17 +165,33 @@ fn parse(text: &str) -> Result<Vec<MotorChannel>> {
             motor.limits,
             config.actuation_range
         );
-        let Some(&board_address) = config.board_addresses.get(motor.board) else {
-            bail!("motor {id} uses unconfigured board {}", motor.board);
+        let board_address = match (motor.board, motor.channel) {
+            (Some(board), Some(channel)) => {
+                let Some(&address) = config.board_addresses.get(board) else {
+                    bail!("motor {id} uses unconfigured board {board}");
+                };
+                ensure!(
+                    outputs.insert((board, channel)),
+                    "motor {id} shares board {board} channel {channel} with another motor"
+                );
+                Some(address)
+            }
+            (None, None) => {
+                ensure!(
+                    motor.enabled != Some(true),
+                    "motor {id} is retired (no board/channel) and cannot be enabled"
+                );
+                None
+            }
+            _ => bail!("motor {id} must set both board and channel, or neither to retire it"),
         };
-        ensure!(
-            outputs.insert((motor.board, motor.channel)),
-            "motor {id} shares board {} channel {} with another motor",
-            motor.board,
-            motor.channel
-        );
 
-        let neutral_applied = (min_applied + max_applied) / 2.0;
+        let neutral_applied = motor.neutral.unwrap_or((min_applied + max_applied) / 2.0);
+        ensure!(
+            (min_applied..=max_applied).contains(&neutral_applied),
+            "motor {id} neutral {neutral_applied} outside limits {:?}",
+            motor.limits
+        );
         slots[id] = Some(MotorChannel {
             id,
             name: motor.name,
@@ -189,7 +205,7 @@ fn parse(text: &str) -> Result<Vec<MotorChannel>> {
             max_logical: max_applied - motor.offset,
             neutral_applied,
             neutral_logical: neutral_applied - motor.offset,
-            enabled: motor.enabled,
+            enabled: motor.enabled.unwrap_or(board_address.is_some()),
         });
     }
 
@@ -205,9 +221,9 @@ pub(crate) mod tests {
         MotorChannel {
             id,
             name: format!("motor_{id:02}"),
-            board: id / 16,
-            channel: id % 16,
-            board_address: 0x40,
+            board: Some(id / 16),
+            channel: Some(id % 16),
+            board_address: Some(0x40),
             min_applied: 60.0,
             max_applied: 120.0,
             offset: 5.0,
@@ -225,17 +241,17 @@ pub(crate) mod tests {
              actuation_range = 360\nwatchdog_timeout_s = 0.5\n",
         );
         for id in 0..MOTOR_COUNT {
-            text += &format!(
-                "[[motors]]\nname = \"m{id}\"\nchannel = {}\n{}\n",
-                id % 16,
-                edit(id)
-            );
+            text += &format!("[[motors]]\nname = \"m{id}\"\n{}\n", edit(id));
         }
         text
     }
 
     fn valid(id: usize) -> String {
-        format!("id = {id}\nboard = {}\nlimits = [60, 120]", id / 16)
+        format!(
+            "id = {id}\nboard = {}\nchannel = {}\nlimits = [60, 120]",
+            id / 16,
+            id % 16
+        )
     }
 
     #[test]
@@ -288,6 +304,7 @@ pub(crate) mod tests {
     fn parse_derives_logical_range_and_neutral() {
         let text = toml_with(|id| match id {
             7 => format!("{}\noffset = 10\nenabled = false", valid(id)),
+            8 => format!("{}\noffset = 5\nneutral = 110", valid(id)),
             _ => valid(id),
         });
         let channels = parse(&text).unwrap();
@@ -295,30 +312,67 @@ pub(crate) mod tests {
         assert_eq!((ch.min_logical, ch.max_logical), (50.0, 110.0));
         assert_eq!((ch.neutral_applied, ch.neutral_logical), (90.0, 80.0));
         assert!(!ch.enabled);
-        assert_eq!(channels[20].board_address, 0x41);
+        assert_eq!(channels[20].board_address, Some(0x41));
+
+        // An explicit neutral is applied degrees; logical drops the offset.
+        let ch = &channels[8];
+        assert_eq!((ch.neutral_applied, ch.neutral_logical), (110.0, 105.0));
+        assert_eq!(ch.logical_from_normalized(-0.5).unwrap(), 80.0);
+        assert_eq!(ch.logical_from_normalized(0.5).unwrap(), 110.0);
+    }
+
+    #[test]
+    fn retired_motor_frees_its_output_and_stays_disabled() {
+        // Motor 5 is retired and motor 21 takes over its old output (board 0, ch 5).
+        let channels = parse(&toml_with(|id| match id {
+            5 => "id = 5\nlimits = [60, 120]".into(),
+            21 => "id = 21\nboard = 0\nchannel = 5\nlimits = [60, 120]".into(),
+            _ => valid(id),
+        }))
+        .unwrap();
+        let retired = &channels[5];
+        assert_eq!(
+            (retired.board, retired.channel, retired.board_address),
+            (None, None, None)
+        );
+        assert!(!retired.enabled);
+        assert!(retired.logical_from_normalized(0.0).is_err());
+        assert_eq!(channels[21].board, Some(0));
     }
 
     #[test]
     fn parse_rejects_inconsistent_configs() {
-        let cases: [fn(usize) -> String; 6] = [
+        let cases: [fn(usize) -> String; 9] = [
             |id| valid(if id == 5 { 4 } else { id }),
             |id| match id {
-                5 => "id = 5\nboard = 0\nlimits = [100, 400]".into(),
+                5 => valid(5).replace("[60, 120]", "[100, 400]"),
                 _ => valid(id),
             },
             |id| match id {
-                5 => "id = 5\nboard = 0\nlimits = [120, 60]".into(),
+                5 => valid(5).replace("[60, 120]", "[120, 60]"),
                 _ => valid(id),
             },
             |id| match id {
-                5 => "id = 5\nboard = 2\nlimits = [60, 120]".into(),
+                5 => valid(5).replace("board = 0", "board = 2"),
                 _ => valid(id),
             },
             |id| match id {
-                21 => "id = 21\nboard = 0\nlimits = [60, 120]".into(),
+                21 => valid(21).replace("board = 1", "board = 0"),
                 _ => valid(id),
             },
             |id| format!("{}\noffest = 3", valid(id)),
+            |id| match id {
+                5 => format!("{}\nneutral = 121", valid(id)),
+                _ => valid(id),
+            },
+            |id| match id {
+                5 => "id = 5\nlimits = [60, 120]\nenabled = true".into(),
+                _ => valid(id),
+            },
+            |id| match id {
+                5 => "id = 5\nboard = 0\nlimits = [60, 120]".into(),
+                _ => valid(id),
+            },
         ];
         for (index, case) in cases.iter().enumerate() {
             assert!(parse(&toml_with(case)).is_err(), "case {index} should fail");

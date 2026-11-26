@@ -133,7 +133,8 @@ PC -> Pi: {"type": "bye"}   # 断开时发送：树莓派立即结束会话并�
 唯一标定源是 [config/face.toml](config/face.toml)，上位机（Rust）和树莓派（Python）直接读取同一个文件：
 
 - 全局：`udp_port`、`board_addresses`、`actuation_range`、`watchdog_timeout_s`
-- 每个电机一个 `[[motors]]`：`id`、`name`、`board`、`channel`、`limits`，可选 `offset`（默认 0）和 `enabled`（默认 true）
+- 每个电机一个 `[[motors]]`：`id`、`name`、`board`、`channel`、`limits`，可选 `offset`（默认 0）、`neutral`（静息时的物理角度，默认取限位中点，算法的 `0` 就落在这里）和 `enabled`（默认 true）
+- 退役电机同时省略 `board` 和 `channel`：编号保留在所有数组里，执行器不写它的输出口，该口可以接给别的电机；退役电机不能设 `enabled = true`
 
 两边启动时都会校验：32 个电机 id 不重复、限位在 `0..actuation_range` 内、板号存在、输出通道不冲突。
 

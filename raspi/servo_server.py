@@ -22,19 +22,25 @@ def build_kits(config: PiConfig) -> dict[int, ServoKit]:
         index: ServoKit(channels=16, address=address, frequency=50)
         for index, address in enumerate(config.board_addresses)
     }
-    for board, channel in config.motor_map:
+    for board, channel in wired(config):
         kits[board].servo[channel].actuation_range = config.actuation_range
     return kits
 
 
+def wired(config: PiConfig) -> list[tuple[int, int]]:
+    return [output for output in config.motor_map if output is not None]
+
+
 def apply_angles(kits: dict[int, ServoKit], config: PiConfig, angles: list[float]) -> None:
-    for (board, channel), angle in zip(config.motor_map, angles, strict=True):
-        kits[board].servo[channel].angle = angle
+    for output, angle in zip(config.motor_map, angles, strict=True):
+        if output is not None:
+            board, channel = output
+            kits[board].servo[channel].angle = angle
 
 
 def release_all(kits: dict[int, ServoKit], config: PiConfig) -> None:
     """Stop PWM output so servos go limp instead of holding a stale pose."""
-    for board, channel in config.motor_map:
+    for board, channel in wired(config):
         kits[board].servo[channel].angle = None
 
 

@@ -181,6 +181,22 @@ cargo run -p face-ctl -- \
   serve --listen 0.0.0.0:7000 --lan
 ```
 
+### Python 算法客户端
+
+[clients/python](clients/python) 提供同步客户端 `bionic_face_client`，按电机名发送 `[-1, 1]` 完整快照。宿主超过 500 ms 没收到新快照会释放算法控制权，需要保持姿态时要持续发送：
+
+```bash
+.venv/bin/pip install -e clients/python
+BIONIC_FACE_TOKEN=<token> .venv/bin/python clients/python/examples/sine.py --motor eye_left_upper
+```
+
+```python
+from bionic_face_client import FaceClient
+
+with FaceClient("ws://127.0.0.1:7000", token=token) as face:
+    face.send_targets({"eye_left_upper": 0.6, "jaw_left": -0.2})
+```
+
 ## 逻辑角度与物理角度
 
 在当前系统里有两层概念：
@@ -244,8 +260,8 @@ applied = clamp(logical + offset, minApplied, maxApplied)
 ```bash
 npm run lint                                   # Biome（TS）
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
-python3.11 -m venv .venv && .venv/bin/pip install --group dev   # 首次
-.venv/bin/ruff check raspi scripts && .venv/bin/ruff format --check raspi scripts && .venv/bin/pytest
+python3.11 -m venv .venv && .venv/bin/pip install --group dev -e clients/python   # 首次
+.venv/bin/ruff check raspi scripts clients && .venv/bin/ruff format --check raspi scripts clients && .venv/bin/pytest
 ```
 
 ## 当前建议工作流

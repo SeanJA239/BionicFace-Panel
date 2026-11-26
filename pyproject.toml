@@ -1,5 +1,9 @@
 [dependency-groups]
-dev = ["pytest", "ruff"]
+dev = [
+    "pytest",
+    "ruff",
+    "websockets>=17.4",
+]
 
 [tool.ruff]
 target-version = "py311"
@@ -8,6 +12,10 @@ line-length = 100
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "BLE"]
 
+[tool.ruff.lint.isort]
+# Imported by bare name from its src/ directory (see pytest pythonpath).
+known-first-party = ["bionic_face_client"]
+
 [tool.pytest.ini_options]
-pythonpath = ["raspi"]
-testpaths = ["raspi/tests"]
+pythonpath = ["raspi", "clients/python/src"]
+testpaths = ["raspi/tests", "clients/python/tests"]

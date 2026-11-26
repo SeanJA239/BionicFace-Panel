@@ -40,7 +40,7 @@ Raspberry Pi（会话校验、看门狗、PCA9685 执行）
 | 2. 数据记录与回放  | 已完成 | `ddc465b`                        | 每次连接独立日志会话、配置快照、姿态库、关键帧序列回放                            |
 | 3. 控制核心拆分    | 已完成 | `9e1831b`、`d606105`             | `face-control` 不依赖 Tauri；图形界面和 `face-ctl` 复用同一核心                   |
 | 4. 多来源仲裁      | 已完成 | `5c4bc2a`                        | 按电机仲裁手动与回放来源；手动可临时接管单个电机                                  |
-| 5. Python 算法接入 | 实施中 | `2b15846`、`800abee`、6.3 本提交 | 核心、共享 WebSocket 服务及两个宿主已完成；待提供 Python 客户端                   |
+| 5. Python 算法接入 | 实施中 | `2b15846`、`800abee`、`dec9f8c`、6.4 本提交 | 核心、共享 WebSocket 服务、两个宿主及 Python 客户端已完成；待 6.5 端到端验收 |
 
 上述提交是从 `fix/alignment` 到 `feat/arbitration` 的连续历史。当前还未合并到 `main`。
 
@@ -51,6 +51,7 @@ Raspberry Pi（会话校验、看门狗、PCA9685 执行）
 - `crates/face-control-server`：共享异步 WebSocket 输入服务，负责临时令牌鉴权、单算法客户端、协议校验和 500 ms 目标超时；持有同一个 `Arc<ControlService>`，不复制控制状态。
 - `crates/face-ctl`：无界面宿主，可执行姿态 / 序列，或用 `serve` 常驻运行算法输入服务。
 - `raspi`：Python 3.11+ 执行器，负责握手、单宿主会话、UDP 帧校验、PCA9685 输出和 0.5 秒链路看门狗。
+- `clients/python`：纯 Python 同步算法客户端 `bionic_face_client`，只做握手、完整快照、ack、release 和关闭。
 
 ### 2.3 配置与同步
 
@@ -362,7 +363,7 @@ cargo run -p face-ctl -- \
 
 ### 6.4 提供纯 Python 客户端
 
-建议 commit：`feat(python): add algorithm client`
+状态：已完成，commit `feat(python): add algorithm client`。
 
 新增 `clients/python` 包：
 
@@ -382,6 +383,15 @@ from bionic_face_client import FaceClient
 with FaceClient("ws://127.0.0.1:7000", token=token) as face:
     face.send_targets({"eye_left_upper": 0.6, "jaw_left": -0.2})
 ```
+
+实现补充：
+
+- 包位于 `clients/python/src/bionic_face_client`，依赖 `websockets`（17.x 同步 API），用 `pip install -e clients/python` 安装；示例为 `clients/python/examples/sine.py`。
+- URL 未带路径时自动补 `/v1/control`，因此 `ws://127.0.0.1:7000` 与完整地址等价。
+- 异常层级：`FaceClientError` 下分 `FaceConnectionError`、`FaceTimeoutError`、`FaceProtocolError`、`FaceServerError`（带 `code` / `fatal`）；致命错误时客户端同时关闭连接。
+- 每个请求在锁内发送并等待自己的 ack，客户端可被多个线程共用（例如主循环设置目标、后台线程按 25 Hz 重发保持控制权）。
+- `welcome` 解析为 `Welcome` / `Channel`；`Channel.applied_from_normalized` 与核心 `logical_from_normalized` + `logical_to_applied` 逐步对应，供调用方预测到位角度。与 `face-ctl serve` + 假 `ServoKit` 联调时，到位后与帧日志的 `applied` 误差为 0。
+- 客户端测试在 `clients/python/tests`，已纳入根目录 `pytest`。
 
 ### 6.5 端到端与部署验收
 
@@ -485,13 +495,11 @@ npm run build
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-.venv/bin/ruff check raspi scripts
-.venv/bin/ruff format --check raspi scripts
+.venv/bin/ruff check raspi scripts clients
+.venv/bin/ruff format --check raspi scripts clients
 .venv/bin/pytest
 ```
 
-第 5 阶段增加 Python 客户端包后，其格式化、静态检查和测试必须纳入同一套仓库检查命令。
-
 ## 11. 下一步
 
-下一步从第 6.4 节开始，实现纯 Python 同步客户端及示例。服务端协议、Tauri 和 `face-ctl serve` 已可用；Python 包只负责连接、握手、完整快照、ack、主动释放和关闭，不承载仲裁或标定逻辑。
+下一步是第 6.5 节端到端与部署验收。服务端协议、Tauri、`face-ctl serve` 与 Python 客户端均已可用。

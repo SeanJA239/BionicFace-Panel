@@ -1,0 +1,10 @@
+[project]
+name = "bionic-face-client"
+version = "0.1.0"
+description = "Synchronous client for the BionicFace algorithm input service"
+requires-python = ">=3.11"
+dependencies = []
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

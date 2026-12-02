@@ -1,6 +1,6 @@
-"""Self-modelling dataset collection: random targets in, landmarks out.
+"""Self-modelling dataset collection: motor targets in, landmarks out.
 
-Sends random normalized targets to the control host's algorithm input (the
+Sends normalized targets to the control host's algorithm input (the
 panel's Algorithm input, or `face-ctl serve`), waits for the pose to actually
 settle, then photographs the result and stores the landmarks,
 blendshape scores and head transform alongside the command that produced them.
@@ -27,6 +27,12 @@ not trainable data, so every sample records `subject`; filter on it (or on
 Usage:
     BIONIC_FACE_TOKEN=<token> python tools/collect_dataset.py \\
         --samples 50 --subject human-standin --log-root logs
+    BIONIC_FACE_TOKEN=<token> python tools/collect_dataset.py \\
+        --plan sweep --amplitude 0.3 --subject robot
+
+Every run interleaves neutral frames (`kind: neutral`), the reference for drift.
+`--plan sweep` moves one channel at a time; analyze_session.py turns either kind
+of session into tables. See sampling.py for what is sampled and why.
 """
 
 from __future__ import annotations
@@ -48,20 +54,12 @@ import cv2
 from bionic_face_client import Channel, FaceClient, FaceClientError
 from camera_capture import Camera, CameraError, CaptureConfig
 from facemesh import DEFAULT_MODEL, LandmarkExtractor
+from sampling import Sampler
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = REPO_ROOT / "dataset"
 HOLD_HZ = 25.0
 OWNER = "algorithm"
-
-
-def participating_channels(channels: tuple[Channel, ...]) -> list[Channel]:
-    """The channels worth sampling: enabled and not the neck.
-
-    The neck is frozen for capture -- head pose is not what is being modelled,
-    and moving it would change the camera geometry mid-dataset.
-    """
-    return [c for c in channels if c.enabled and not c.name.startswith("neck")]
 
 
 class TargetHold:
@@ -88,6 +86,10 @@ class TargetHold:
             self._target = dict(target)
         self._client.send_targets(target)
 
+    @property
+    def running(self) -> bool:
+        return self._thread.is_alive()
+
     def check(self) -> None:
         """Re-raises a failure from the background sender in the caller."""
         if self._error is not None:
@@ -95,7 +97,8 @@ class TargetHold:
 
     def close(self) -> None:
         self._stop.set()
-        self._thread.join(timeout=2.0)
+        if self.running:
+            self._thread.join(timeout=2.0)
 
     def _run(self) -> None:
         while not self._stop.wait(1.0 / HOLD_HZ):
@@ -199,6 +202,7 @@ class Session:
     config_sha256: str
     log_session: str
     motor_count: int
+    plan: dict[str, Any]
     camera_fingerprint: dict[str, int] = field(default_factory=dict)
     negotiated: dict[str, Any] = field(default_factory=dict)
 
@@ -212,17 +216,14 @@ class Session:
             "camera_fingerprint": self.camera_fingerprint,
             "camera_format": self.negotiated,
             "motor_count": self.motor_count,
+            "plan": self.plan,
         }
-
-
-def random_targets(channels: list[Channel], rng: random.Random) -> dict[str, float]:
-    """Uniform in [-1, 1] per channel, i.e. uniform over each side of neutral."""
-    return {c.name: round(rng.uniform(-1.0, 1.0), 4) for c in channels}
 
 
 def collect(args: argparse.Namespace) -> int:
     config = CaptureConfig.load(args.config)
-    rng = random.Random(args.seed)
+    # Always seed explicitly so the manifest can reproduce the plan.
+    seed = args.seed if args.seed is not None else random.SystemRandom().randrange(2**32)
     session_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     out_dir = args.out / session_id
 
@@ -230,13 +231,13 @@ def collect(args: argparse.Namespace) -> int:
         welcome = face.welcome
         assert welcome is not None
         by_name = {c.name: c for c in welcome.channels}
-        if args.channels:
-            unknown = [n for n in args.channels.split(",") if n not in by_name]
-            if unknown:
-                raise CameraError(f"unknown channels: {', '.join(unknown)}")
-            channels = [by_name[n] for n in args.channels.split(",")]
+        sampler = Sampler(welcome.channels, args.channels.split(",") if args.channels else None)
+        if args.plan == "sweep":
+            plan = sampler.sweep_plan(args.amplitude, args.repeats)
         else:
-            channels = participating_channels(welcome.channels)
+            plan = sampler.random_plan(
+                args.samples, args.amplitude, args.neutral_every, random.Random(seed)
+            )
 
         log_dir = find_session(args.log_root, welcome.config_sha256)
         tail = FrameLogTail(log_dir / "frames.jsonl")
@@ -255,10 +256,17 @@ def collect(args: argparse.Namespace) -> int:
                 session = Session(
                     session_id=session_id,
                     subject=args.subject,
-                    channels=channels,
+                    channels=sampler.driven,
                     config_sha256=welcome.config_sha256,
                     log_session=log_dir.name,
                     motor_count=len(welcome.channels),
+                    plan={
+                        "kind": args.plan,
+                        "amplitude": args.amplitude,
+                        "seed": seed,
+                        "independent": sampler.independent,
+                        "followers": sampler.followers,
+                    },
                     camera_fingerprint=camera.lock_params(),
                     negotiated=camera.negotiated_format(),
                 )
@@ -267,7 +275,8 @@ def collect(args: argparse.Namespace) -> int:
                 )
                 print(f"session {session_id} -> {out_dir}")
                 print(f"log session {log_dir}")
-                print(f"sampling {len(channels)} channels: {[c.name for c in channels]}")
+                print(f"driving {len(sampler.driven)} channels: {[c.name for c in sampler.driven]}")
+                print(f"{args.plan} plan, {len(plan)} poses, amplitude {args.amplitude}")
                 print(f"subject: {args.subject}\n")
 
                 hold.start()
@@ -275,8 +284,8 @@ def collect(args: argparse.Namespace) -> int:
                     LandmarkExtractor(args.model, full=True) as extractor,
                     (out_dir / "samples.jsonl").open("w", encoding="utf-8") as meta,
                 ):
-                    for index in range(args.samples):
-                        target = random_targets(channels, rng)
+                    for index, step in enumerate(plan):
+                        target = step.target
                         hold.set(target)
                         expected = {
                             by_name[name].id: by_name[name].applied_from_normalized(value)
@@ -310,6 +319,9 @@ def collect(args: argparse.Namespace) -> int:
                             "id": index,
                             "session": session_id,
                             "subject": args.subject,
+                            "kind": step.kind,
+                            "channel": step.channel,
+                            "level": step.level,
                             "timestamp_ns": time.time_ns(),
                             "grab_monotonic": frame.timestamp,
                             "target_normalized": normalized,
@@ -337,8 +349,19 @@ def collect(args: argparse.Namespace) -> int:
                         if not settled:
                             print(f"  sample {index}: pose never settled, recorded anyway")
                         if (index + 1) % 10 == 0:
-                            print(f"  {index + 1}/{args.samples} ({undetected} without a face)")
+                            print(f"  {index + 1}/{len(plan)} ({undetected} without a face)")
         finally:
+            # Leave the face at rest, also after Ctrl+C: released motors keep their
+            # last target, so releasing mid-pose would hold that pose.
+            if hold.running:
+                rest = sampler.neutral().target
+                with contextlib.suppress(FaceClientError):
+                    hold.set(rest)
+                    tail.wait_until_reached(
+                        {by_name[n].id: by_name[n].neutral_applied for n in rest},
+                        args.settle_tolerance_deg,
+                        args.settle_timeout_ms / 1000.0,
+                    )
             hold.close()
             tail.close()
             # Best effort: the connection may be what failed. Closing it releases too.
@@ -351,9 +374,38 @@ def collect(args: argparse.Namespace) -> int:
     return 0
 
 
+def positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
+def amplitude(text: str) -> float:
+    value = float(text)
+    if not 0.0 < value <= 1.0:
+        raise argparse.ArgumentTypeError("must be in (0, 1]")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--samples", type=int, default=50)
+    parser.add_argument("--plan", choices=["random", "sweep"], default="random")
+    parser.add_argument("--samples", type=positive, default=50, help="random poses (random plan)")
+    parser.add_argument("--repeats", type=positive, default=2, help="passes (sweep plan)")
+    parser.add_argument(
+        "--neutral-every",
+        type=positive,
+        default=20,
+        help="random plan: photograph neutral after this many poses",
+    )
+    parser.add_argument(
+        "--amplitude",
+        type=amplitude,
+        default=0.3,
+        help="fraction of each channel's calibrated range to use, 0..1 (default 0.3; the "
+        "migrated limits are unverified on hardware)",
+    )
     parser.add_argument(
         "--subject",
         required=True,
@@ -380,7 +432,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, default=REPO_ROOT / "tools" / "camera_params.json")
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     parser.add_argument(
-        "--channels", default=None, help="comma-separated motor names (default: all but neck)"
+        "--channels",
+        default=None,
+        help="comma-separated independent motor names (default: all but neck)",
     )
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument(
@@ -396,7 +450,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         return collect(args)
-    except (CameraError, FaceClientError, FileNotFoundError) as exc:
+    except KeyboardInterrupt:
+        print("interrupted; motors returned to neutral and released", file=sys.stderr)
+        return 130
+    except (CameraError, FaceClientError, FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

@@ -21,8 +21,8 @@ select = ["E", "F", "W", "I", "B", "UP", "BLE"]
 [tool.ruff.lint.isort]
 # The client is imported from its src/ directory, and tools/ is a script
 # directory run as `python tools/x.py`, so these are imported by bare name.
-known-first-party = ["bionic_face_client", "camera_capture", "facemesh"]
+known-first-party = ["bionic_face_client", "camera_capture", "facemesh", "sampling"]
 
 [tool.pytest.ini_options]
-pythonpath = ["raspi", "clients/python/src"]
-testpaths = ["raspi/tests", "clients/python/tests"]
+pythonpath = ["raspi", "clients/python/src", "tools"]
+testpaths = ["raspi/tests", "clients/python/tests", "tools/tests"]

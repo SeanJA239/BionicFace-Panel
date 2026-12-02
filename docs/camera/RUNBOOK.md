@@ -215,7 +215,24 @@ uv run python tools/camera_capture.py lock        # 变了就重锁
 
 ---
 
-## 7. 相关文档
+## 7. 真机首测（迁移后的标定第一次上电）
+
+`face.toml` 的限位和中性是从 `main` 按 ×2 换算来的，没有在真机上验证过。全程有人守着电源开关，前一步不对就停。
+
+1. **同步树莓派**：树莓派必须运行本分支的 `raspi/` 和同一份 `config/face.toml`。旧的 `bionicface_runtime` 仓库是旧协议，不能用。Python 需要 3.11+。
+2. **核对量程，先断开连杆**：任选一个舵机，把连杆从摇臂上拆下，再启动 `servo_server.py` 和面板。连接后所有电机会立即去中性位，没有缓动，所以其余舵机此时不要供电。对照 `face.toml` 注释里的 180 量程角度：实际位置应与 `main` 上相同。差一倍就停，说明 ×2 换算不成立。
+3. **看静息脸**：供电后 `cargo run -p face-ctl -- --pi <ip>:6000 pose neutral --hold 5`，脸应与 2026-09-03 的静息姿态一致。`face-ctl` 退出时舵机会断 PWM。
+4. **低幅点动**：用面板滑条逐通道从中性往两侧小步推，重点看 ch32（行程未测）和颈部 30/31（未标定）。不要单独推 25/32、26/27 中的一个，要成对小步推。
+5. **起服务**：`cargo run -p face-ctl -- --pi <ip>:6000 serve`，另一个终端 `export BIONIC_FACE_TOKEN=<token>`。
+6. **相机**：过一遍 §2，在最终布光下重测噪声底。
+7. **单通道试扫**：`.venv/bin/python tools/collect_dataset.py --subject robot --plan sweep --channels eyebrow_left_inner --amplitude 0.1 --repeats 1`。
+8. **全通道扫描**：先 `--plan sweep --amplitude 0.3`，没有异响、卡滞再放大到 0.6、1.0。两遍约 400 个姿态，十分钟左右。
+9. **分析**：`.venv/bin/python tools/analyze_session.py dataset/<会话>`。`No visible effect` 的通道先查接线和连杆，不要直接从采样里去掉。
+10. **随机采集**：`--plan random --samples 50`，用 `dataset_browser.py` 抽查，再加到 500–1000。每 200 个样本目检鱼线和皮肤粘接点。
+
+Ctrl+C 会先回中性再释放。真出问题直接断舵机电源，软件停止不能代替断电。
+
+## 8. 相关文档
 
 - `CAPABILITIES.md` — 相机能力速查表 + 真机实测数据（档位表、控制项量程、时延）
 - `PARAM_LOCK.md` — 每个控制项的 CID、主从约束、开机恢复方案、为什么不用 `cap.set()`

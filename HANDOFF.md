@@ -52,7 +52,7 @@ Raspberry Pi（会话校验、看门狗、PCA9685 执行）
 - `crates/face-ctl`：无界面宿主，可执行姿态 / 序列，或用 `serve` 常驻运行算法输入服务。
 - `raspi`：Python 3.11+ 执行器，负责握手、单宿主会话、UDP 帧校验、PCA9685 输出和 0.5 秒链路看门狗。
 - `clients/python`：纯 Python 同步算法客户端 `bionic_face_client`，只做握手、完整快照、ack、release 和关闭。
-- `tools`：相机锁参与测量工具，以及自建模采集 `collect_dataset.py`。采集器是一个普通算法客户端（`clientId` 为 `collect-dataset`），按 25 Hz 重发完整快照保持控制权，并跟随宿主的 `frames.jsonl` 判断到位：被采通道的 owner 均为 `algorithm` 且 `applied` 与 `Channel.applied_from_normalized` 相差不超过 0.5°。会话目录按 `configSha256` 匹配并要求日志仍在增长。每个样本另存同一次推理得到的 `blendshapes`（原始分数，未减静息基线）和 `head_transform`（4×4 矩阵；MediaPipe 用自带的默认相机而非本机内参，平移不是真实尺度，旋转只适合同一机位内比较差值），未检出人脸时均为 null。这些工具从 `main` 恢复，相机工具除按本仓库 Ruff 配置重新格式化外未改动；`dataset_browser.py` 改为读取 `target_normalized` 并从中点画 `[-1, 1]` 条形。
+- `tools`：相机锁参与测量工具，以及自建模采集 `collect_dataset.py`。采集器是一个普通算法客户端（`clientId` 为 `collect-dataset`），按 25 Hz 重发完整快照保持控制权，并跟随宿主的 `frames.jsonl` 判断到位：被采通道的 owner 均为 `algorithm` 且 `applied` 与 `Channel.applied_from_normalized` 相差不超过 0.5°。会话目录按 `configSha256` 匹配并要求日志仍在增长。每个样本另存同一次推理得到的 `blendshapes`（原始分数，未减静息基线）和 `head_transform`（4×4 矩阵；MediaPipe 用自带的默认相机而非本机内参，平移不是真实尺度，旋转只适合同一机位内比较差值），未检出人脸时均为 null。这些工具从 `main` 恢复，相机工具除按本仓库 Ruff 配置重新格式化外未改动；`dataset_browser.py` 改为读取 `target_normalized` 并从中点画 `[-1, 1]` 条形。采样计划在 `sampling.py`：`random` 为拉丁超立方，`sweep` 逐通道扫描，两者都插入中性帧（样本的 `kind`）；中性位贴着限位的通道只采可动的一侧；结束或 Ctrl+C 时先回中性再释放。`analyze_session.py` 以鼻梁和眼角做相似对齐，噪声阈值取自本会话相邻中性帧。
 
 ### 2.3 配置与同步
 
@@ -476,7 +476,7 @@ Python client
 - **算法卡住但连接未断**：只有合法目标消息刷新 500 ms 超时，WebSocket 保活不能让陈旧目标永久占用。
 - **宿主竞争**：仍由树莓派单宿主会话拒绝第二个直连宿主；算法客户端不能直接连接树莓派。
 - **360° 标定未完成**：接入算法前必须重新确认所有通道的安全逻辑范围，否则归一化输出虽合法，物理动作仍可能不安全。
-- **迁移来的标定尚未上真机复核**：`face.toml` 由 `main` 在 `23d6f39` 的 `raspi/config.py` 生成（限位、offset、中性按 360 量程 ×2，每个电机的注释保留原 180 量程数值）。换算依据是代码：`main` 的每个通道实际按 180 量程驱动，本分支统一 360，两边都用 ServoKit 默认脉宽。上真机前先用 `face-ctl pose neutral` 看静息脸，再逐通道低幅点动确认限位。`feat/eyebrow-wave` 上 2026-09-24 未提交的限位放宽（嘴角 17–20、ch25、ch32）没有迁入；`main` 的下颌联动 26→27 也不在本架构里。另外角度单位变成了「半度」：`MAX_STEP_PER_TICK_DEG = 2` 现在等于物理 1°/tick（100°/s），比 `main` 慢一半。
+- **迁移来的标定尚未上真机复核**：`face.toml` 由 `main` 在 `23d6f39` 的 `raspi/config.py` 生成（限位、offset、中性按 360 量程 ×2，每个电机的注释保留原 180 量程数值）。换算依据是代码：`main` 的每个通道实际按 180 量程驱动，本分支统一 360，两边都用 ServoKit 默认脉宽。上真机前先用 `face-ctl pose neutral` 看静息脸，再逐通道低幅点动确认限位。`feat/eyebrow-wave` 上 2026-09-24 未提交的限位放宽（嘴角 17–20、ch25、ch32）没有迁入；`main` 的下颌联动 26→27 不在控制核心里，只由采集器的 `sampling.py` 约束（27 归一化跟随 26；32 与 25 等度数反向，后者依据 laugh 动作，没有独立实测），其他算法客户端和手动滑条仍可独立驱动这几个电机。另外角度单位变成了「半度」：`MAX_STEP_PER_TICK_DEG = 2` 现在等于物理 1°/tick（100°/s），比 `main` 慢一半。
 
 ### 9.2 回滚
 

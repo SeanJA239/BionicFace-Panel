@@ -204,14 +204,17 @@ with FaceClient("ws://127.0.0.1:7000", token=token) as face:
 
 - `camera_capture.py`：按 V4L2 CID 锁参并逐项回读（`list` / `dump` / `lock` / `verify` / `selftest`）
 - `preview.py`、`latency_check.py`、`noise_floor.py`、`calibrate_intrinsics.py`：取景、时延、关键点噪声底、内参标定
-- `collect_dataset.py`：作为算法客户端发送随机 `[-1, 1]` 目标，读宿主会话日志 `frames.jsonl` 判断到位后拍照，并记录关键点、blendshape 分数（`blendshapes`）和 4×4 头姿矩阵（`head_transform`）
+- `collect_dataset.py`：作为算法客户端发送目标（`--plan random` 拉丁超立方随机，或 `--plan sweep` 逐通道扫描），定期插入中性参考帧；读宿主会话日志 `frames.jsonl` 判断到位后拍照，并记录关键点、blendshape 分数（`blendshapes`）和 4×4 头姿矩阵（`head_transform`）
 - `dataset_browser.py`：逐张人工抽检采集结果
+- `analyze_session.py`：刚体对齐后按区域统计中性漂移，扫描会话另出通道响应表（`analysis.md` 和两个 CSV）
 
 ```bash
 .venv/bin/pip install --group tools -e clients/python
 cargo run -p face-ctl -- --pi 192.168.1.50:6000 serve        # 输出 token，日志在 ./logs
 BIONIC_FACE_TOKEN=<token> .venv/bin/python tools/collect_dataset.py --samples 50 --subject robot
 ```
+
+`--amplitude` 默认 0.3，即只用标定行程的 30%。下颌 27 跟随 26、32 跟随 25，不会独立采样；颈部默认不动。真机首测步骤见 RUNBOOK §7。
 
 采集只通过算法输入控制电机，因此手动滑条、姿态和回放会抢占它；被抢占或超时未到位的样本记为 `settled: false`。用桌面端作为宿主时，`--log-root` 指向界面上 Log session 路径的上一级。输出在 `dataset/<会话>/`（`manifest.json`、`samples.jsonl`、`images/`），不进版本库。
 

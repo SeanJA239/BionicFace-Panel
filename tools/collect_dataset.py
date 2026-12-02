@@ -52,7 +52,7 @@ from typing import Any
 import cv2
 
 from bionic_face_client import Channel, FaceClient, FaceClientError
-from camera_capture import Camera, CameraError, CaptureConfig
+from camera_capture import Camera, CameraError, CaptureConfig, Frame
 from facemesh import DEFAULT_MODEL, LandmarkExtractor
 from sampling import Sampler
 
@@ -60,6 +60,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = REPO_ROOT / "dataset"
 HOLD_HZ = 25.0
 OWNER = "algorithm"
+# OpenCV's V4L2 backend streams through 4 buffers; one more covers a frame in flight.
+STALE_FRAMES = 5
 
 
 class TargetHold:
@@ -192,6 +194,18 @@ class FrameLogTail:
         return False
 
 
+def fresh_frame(camera: Camera) -> Frame:
+    """A frame captured after this call, not one queued during the last pose.
+
+    Between samples nobody reads the stream: the driver fills its buffers right
+    after the previous grab and then drops new frames, so the next read returns
+    the oldest one, from before the face moved.
+    """
+    for _ in range(STALE_FRAMES):
+        camera.grab()
+    return camera.grab()
+
+
 @dataclass
 class Session:
     """One collection run's identity and provenance."""
@@ -299,7 +313,7 @@ def collect(args: argparse.Namespace) -> int:
                         hold.check()
                         time.sleep(args.extra_ms / 1000.0)
 
-                        frame = camera.grab()
+                        frame = fresh_frame(camera)
                         tail.drain()
                         logged = tail.last or {}
                         reading = extractor.read(frame.image)

@@ -55,6 +55,7 @@ from bionic_face_client import Channel, FaceClient, FaceClientError
 from camera_capture import Camera, CameraError, CaptureConfig, Frame
 from facemesh import DEFAULT_MODEL, LandmarkExtractor
 from sampling import Sampler
+from unlocked_camera import UnlockedCamera
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = REPO_ROOT / "dataset"
@@ -194,7 +195,7 @@ class FrameLogTail:
         return False
 
 
-def fresh_frame(camera: Camera) -> Frame:
+def fresh_frame(camera: Camera | UnlockedCamera) -> Frame:
     """A frame captured after this call, not one queued during the last pose.
 
     Between samples nobody reads the stream: the driver fills its buffers right
@@ -217,6 +218,7 @@ class Session:
     log_session: str
     motor_count: int
     plan: dict[str, Any]
+    camera_locked: bool
     camera_fingerprint: dict[str, int] = field(default_factory=dict)
     negotiated: dict[str, Any] = field(default_factory=dict)
 
@@ -227,6 +229,7 @@ class Session:
             "sampled_channels": {c.id: c.name for c in self.channels},
             "config_sha256": self.config_sha256,
             "log_session": self.log_session,
+            "camera_locked": self.camera_locked,
             "camera_fingerprint": self.camera_fingerprint,
             "camera_format": self.negotiated,
             "motor_count": self.motor_count,
@@ -266,7 +269,9 @@ def collect(args: argparse.Namespace) -> int:
         written = 0
         undetected = 0
         try:
-            with Camera(config) as camera:
+            locked = args.unlocked_camera is None
+            source = Camera(config) if locked else UnlockedCamera(args.unlocked_camera, config)
+            with source as camera:
                 session = Session(
                     session_id=session_id,
                     subject=args.subject,
@@ -281,6 +286,7 @@ def collect(args: argparse.Namespace) -> int:
                         "independent": sampler.independent,
                         "followers": sampler.followers,
                     },
+                    camera_locked=locked,
                     camera_fingerprint=camera.lock_params(),
                     negotiated=camera.negotiated_format(),
                 )
@@ -292,6 +298,8 @@ def collect(args: argparse.Namespace) -> int:
                 print(f"driving {len(sampler.driven)} channels: {[c.name for c in sampler.driven]}")
                 print(f"{args.plan} plan, {len(plan)} poses, amplitude {args.amplitude}")
                 print(f"subject: {args.subject}\n")
+                if not locked:
+                    print("UNLOCKED CAMERA: pipeline test only, not training data\n")
 
                 hold.start()
                 with (
@@ -333,6 +341,7 @@ def collect(args: argparse.Namespace) -> int:
                             "id": index,
                             "session": session_id,
                             "subject": args.subject,
+                            "camera_locked": locked,
                             "kind": step.kind,
                             "channel": step.channel,
                             "level": step.level,
@@ -444,6 +453,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--config", type=Path, default=REPO_ROOT / "tools" / "camera_params.json")
+    parser.add_argument(
+        "--unlocked-camera",
+        type=int,
+        default=None,
+        metavar="INDEX",
+        help="use OpenCV camera INDEX without locking parameters (macOS test mode); "
+        "samples are marked camera_locked: false",
+    )
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     parser.add_argument(
         "--channels",

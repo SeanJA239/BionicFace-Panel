@@ -218,6 +218,25 @@ BIONIC_FACE_TOKEN=<token> .venv/bin/python tools/collect_dataset.py --samples 50
 
 采集只通过算法输入控制电机，因此手动滑条、姿态和回放会抢占它；被抢占或超时未到位的样本记为 `settled: false`。用桌面端作为宿主时，`--log-root` 指向界面上 Log session 路径的上一级。输出在 `dataset/<会话>/`（`manifest.json`、`samples.jsonl`、`images/`），不进版本库。
 
+### 在 Mac 上测试采集（无真机、无锁参）
+
+相机锁参依赖 Linux 的 V4L2。Mac 上用 `--unlocked-camera` 打开任意摄像头走通流程，样本会标记 `camera_locked: false`，**不能用于训练**。配合执行器的 `--dry-run`，不需要树莓派和舵机。需要 Rust 和 Python 3.12+：
+
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install --group tools -e clients/python
+curl -L -o tools/face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task
+
+# 终端 1
+.venv/bin/python raspi/servo_server.py --dry-run
+# 终端 2，输出 token
+cargo run -p face-ctl -- --pi 127.0.0.1:6000 serve
+# 终端 3
+BIONIC_FACE_TOKEN=<token> .venv/bin/python tools/collect_dataset.py --unlocked-camera 0 --subject human-standin --samples 10
+.venv/bin/python tools/analyze_session.py dataset/<会话>
+```
+
+首次运行时 macOS 会询问摄像头权限，拒绝过就到「系统设置 → 隐私与安全性 → 摄像头」里给终端打开，再重启终端。摄像头不止一个时（例如 iPhone 连续互通相机）换 `0` 为其他编号。
+
 ## 逻辑角度与物理角度
 
 在当前系统里有两层概念：

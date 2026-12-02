@@ -1,23 +1,38 @@
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 import signal
 import socket
 import time
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
 import face_config
-from adafruit_servokit import ServoKit
 from face_config import PiConfig
 from protocol import Bye, Frame, Hello, Session, Watchdog, parse_message, welcome
+
+if TYPE_CHECKING:
+    from adafruit_servokit import ServoKit
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 LOGGER = logging.getLogger("udp-servo-executor")
 
 
+def dry_run_kits(config: PiConfig) -> dict[int, Any]:
+    """Stand-ins that accept angles and drive nothing."""
+    return {
+        index: SimpleNamespace(servo=[SimpleNamespace(angle=None) for _ in range(16)])
+        for index in range(len(config.board_addresses))
+    }
+
+
 def build_kits(config: PiConfig) -> dict[int, ServoKit]:
+    # Imported here so --dry-run works without the PCA9685 driver.
+    from adafruit_servokit import ServoKit
+
     kits = {
         index: ServoKit(channels=16, address=address, frequency=50)
         for index, address in enumerate(config.board_addresses)
@@ -45,9 +60,18 @@ def release_all(kits: dict[int, ServoKit], config: PiConfig) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="UDP servo executor")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="run the full protocol without hardware or the PCA9685 driver",
+    )
+    args = parser.parse_args()
     config_path = Path(os.environ.get("BIONIC_FACE_CONFIG", face_config.DEFAULT_PATH)).resolve()
     config = face_config.load(config_path)
-    kits = build_kits(config)
+    if args.dry_run:
+        LOGGER.warning("DRY RUN: no servo is driven")
+    kits = dry_run_kits(config) if args.dry_run else build_kits(config)
     session = Session(config.watchdog_timeout_s)
     watchdog = Watchdog(config.watchdog_timeout_s)
 

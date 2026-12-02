@@ -52,7 +52,7 @@ Raspberry Pi（会话校验、看门狗、PCA9685 执行）
 - `crates/face-ctl`：无界面宿主，可执行姿态 / 序列，或用 `serve` 常驻运行算法输入服务。
 - `raspi`：Python 3.11+ 执行器，负责握手、单宿主会话、UDP 帧校验、PCA9685 输出和 0.5 秒链路看门狗。
 - `clients/python`：纯 Python 同步算法客户端 `bionic_face_client`，只做握手、完整快照、ack、release 和关闭。
-- `tools`：相机锁参与测量工具，以及自建模采集 `collect_dataset.py`。采集器是一个普通算法客户端（`clientId` 为 `collect-dataset`），按 25 Hz 重发完整快照保持控制权，并跟随宿主的 `frames.jsonl` 判断到位：被采通道的 owner 均为 `algorithm` 且 `applied` 与 `Channel.applied_from_normalized` 相差不超过 0.5°。会话目录按 `configSha256` 匹配并要求日志仍在增长。这些工具从 `main` 恢复，相机工具除按本仓库 Ruff 配置重新格式化外未改动；`dataset_browser.py` 改为读取 `target_normalized` 并从中点画 `[-1, 1]` 条形。
+- `tools`：相机锁参与测量工具，以及自建模采集 `collect_dataset.py`。采集器是一个普通算法客户端（`clientId` 为 `collect-dataset`），按 25 Hz 重发完整快照保持控制权，并跟随宿主的 `frames.jsonl` 判断到位：被采通道的 owner 均为 `algorithm` 且 `applied` 与 `Channel.applied_from_normalized` 相差不超过 0.5°。会话目录按 `configSha256` 匹配并要求日志仍在增长。每个样本另存同一次推理得到的 `blendshapes`（原始分数，未减静息基线）和 `head_transform`（4×4 矩阵；MediaPipe 用自带的默认相机而非本机内参，平移不是真实尺度，旋转只适合同一机位内比较差值），未检出人脸时均为 null。这些工具从 `main` 恢复，相机工具除按本仓库 Ruff 配置重新格式化外未改动；`dataset_browser.py` 改为读取 `target_normalized` 并从中点画 `[-1, 1]` 条形。
 
 ### 2.3 配置与同步
 

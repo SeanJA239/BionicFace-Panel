@@ -2,8 +2,8 @@
 
 Sends random normalized targets to the control host's algorithm input (the
 panel's Algorithm input, or `face-ctl serve`), waits for the pose to actually
-settle, then photographs the result and stores the landmarks alongside the
-command that produced them.
+settle, then photographs the result and stores the landmarks,
+blendshape scores and head transform alongside the command that produced them.
 
 Two things this deliberately does not do. It never talks to the Pi or to any
 servo directly -- targets go through the algorithm input, so face-control's
@@ -272,7 +272,7 @@ def collect(args: argparse.Namespace) -> int:
 
                 hold.start()
                 with (
-                    LandmarkExtractor(args.model) as extractor,
+                    LandmarkExtractor(args.model, full=True) as extractor,
                     (out_dir / "samples.jsonl").open("w", encoding="utf-8") as meta,
                 ):
                     for index in range(args.samples):
@@ -293,8 +293,8 @@ def collect(args: argparse.Namespace) -> int:
                         frame = camera.grab()
                         tail.drain()
                         logged = tail.last or {}
-                        landmarks = extractor.detect(frame.image)
-                        if landmarks is None:
+                        reading = extractor.read(frame.image)
+                        if reading is None:
                             undetected += 1
 
                         name = f"{index:05d}.jpg"
@@ -317,10 +317,19 @@ def collect(args: argparse.Namespace) -> int:
                             "applied_angles": logged.get("applied"),
                             "owners": logged.get("owners"),
                             "settled": settled,
-                            "landmark_count": 0 if landmarks is None else len(landmarks),
+                            "landmark_count": 0 if reading is None else len(reading.landmarks),
                             "landmarks": None
-                            if landmarks is None
-                            else [[round(float(x), 3), round(float(y), 3)] for x, y in landmarks],
+                            if reading is None
+                            else [
+                                [round(float(x), 3), round(float(y), 3)]
+                                for x, y in reading.landmarks
+                            ],
+                            "blendshapes": None
+                            if reading is None
+                            else {k: round(v, 6) for k, v in reading.blendshapes.items()},
+                            "head_transform": None
+                            if reading is None
+                            else reading.head_transform.round(6).tolist(),
                             "image": f"images/{name}",
                         }
                         meta.write(json.dumps(record) + "\n")
@@ -338,7 +347,7 @@ def collect(args: argparse.Namespace) -> int:
 
     print(f"\nwrote {written} samples to {out_dir}")
     if undetected:
-        print(f"{undetected} had no detectable face -- landmarks are null on those")
+        print(f"{undetected} had no detectable face -- all face readings are null on those")
     return 0
 
 

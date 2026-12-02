@@ -204,7 +204,7 @@ with FaceClient("ws://127.0.0.1:7000", token=token) as face:
 
 - `camera_capture.py`：按 V4L2 CID 锁参并逐项回读（`list` / `dump` / `lock` / `verify` / `selftest`）
 - `preview.py`、`latency_check.py`、`noise_floor.py`、`calibrate_intrinsics.py`：取景、时延、关键点噪声底、内参标定
-- `collect_dataset.py`：作为算法客户端发送随机 `[-1, 1]` 目标，读宿主会话日志 `frames.jsonl` 判断到位后拍照并提取关键点
+- `collect_dataset.py`：作为算法客户端发送随机 `[-1, 1]` 目标，读宿主会话日志 `frames.jsonl` 判断到位后拍照，并记录关键点、blendshape 分数（`blendshapes`）和 4×4 头姿矩阵（`head_transform`）
 - `dataset_browser.py`：逐张人工抽检采集结果
 
 ```bash

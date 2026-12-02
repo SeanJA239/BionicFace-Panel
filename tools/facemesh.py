@@ -19,8 +19,9 @@ from whatever model file is loaded.
 from __future__ import annotations
 
 import types
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -82,10 +83,30 @@ def mesh_indices() -> frozenset[int]:
     return _mesh_cache
 
 
-class LandmarkExtractor:
-    """FaceLandmarker in IMAGE mode: BGR frame -> (N, 2) pixel landmarks."""
+@dataclass(frozen=True)
+class FaceReading:
+    """Everything one FaceLandmarker inference says about a face."""
 
-    def __init__(self, model: Path = DEFAULT_MODEL, num_faces: int = 1) -> None:
+    # (N, 2) float32 pixel coordinates.
+    landmarks: np.ndarray
+    # Blendshape name -> raw score in [0, 1], without rest-baseline removal.
+    blendshapes: dict[str, float]
+    # 4x4 canonical-face -> camera matrix. MediaPipe assumes its own default
+    # camera, not our calibrated intrinsics, so the translation is not metric
+    # and the rotation is only good for differences within one setup.
+    head_transform: np.ndarray
+
+
+class LandmarkExtractor:
+    """FaceLandmarker in IMAGE mode: BGR frame -> (N, 2) pixel landmarks.
+
+    `full=True` also computes what `read()` returns. It is off by default so the
+    latency and noise-floor tools keep measuring landmarks alone.
+    """
+
+    def __init__(
+        self, model: Path = DEFAULT_MODEL, num_faces: int = 1, *, full: bool = False
+    ) -> None:
         if not model.exists():
             raise FileNotFoundError(
                 f"FaceLandmarker model not found: {model}\n"
@@ -99,13 +120,14 @@ class LandmarkExtractor:
 
         self._cv2 = cv2
         self._mp = mp
+        self._full = full
         self._landmarker = mp.tasks.vision.FaceLandmarker.create_from_options(
             mp.tasks.vision.FaceLandmarkerOptions(
                 base_options=mp.tasks.BaseOptions(model_asset_path=str(model)),
                 running_mode=mp.tasks.vision.RunningMode.IMAGE,
                 num_faces=num_faces,
-                output_face_blendshapes=False,
-                output_facial_transformation_matrixes=False,
+                output_face_blendshapes=full,
+                output_facial_transformation_matrixes=full,
             )
         )
 
@@ -117,14 +139,32 @@ class LandmarkExtractor:
 
     def detect(self, frame_bgr: np.ndarray) -> np.ndarray | None:
         """Returns (N, 2) float32 pixel coordinates, or None if no face."""
-        height, width = frame_bgr.shape[:2]
-        rgb = self._cv2.cvtColor(frame_bgr, self._cv2.COLOR_BGR2RGB)
-        result = self._landmarker.detect(
-            self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
-        )
+        result = self._infer(frame_bgr)
         if not result.face_landmarks:
             return None
-        face = result.face_landmarks[0]
+        return self._pixels(result.face_landmarks[0], frame_bgr)
+
+    def read(self, frame_bgr: np.ndarray) -> FaceReading | None:
+        """Landmarks, blendshapes and head transform, or None if no face."""
+        if not self._full:
+            raise ValueError("read() needs LandmarkExtractor(full=True)")
+        result = self._infer(frame_bgr)
+        if not result.face_landmarks:
+            return None
+        return FaceReading(
+            landmarks=self._pixels(result.face_landmarks[0], frame_bgr),
+            blendshapes={c.category_name: float(c.score) for c in result.face_blendshapes[0]},
+            head_transform=np.asarray(result.facial_transformation_matrixes[0], dtype=float),
+        )
+
+    def _infer(self, frame_bgr: np.ndarray) -> Any:
+        rgb = self._cv2.cvtColor(frame_bgr, self._cv2.COLOR_BGR2RGB)
+        return self._landmarker.detect(
+            self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
+        )
+
+    def _pixels(self, face: Any, frame_bgr: np.ndarray) -> np.ndarray:
+        height, width = frame_bgr.shape[:2]
         points = np.empty((len(face), 2), dtype=np.float32)
         for i, landmark in enumerate(face):
             points[i, 0] = landmark.x * width

@@ -237,6 +237,8 @@ BIONIC_FACE_TOKEN=<token> .venv/bin/python tools/collect_dataset.py --unlocked-c
 
 首次运行时 macOS 会询问摄像头权限，拒绝过就到「系统设置 → 隐私与安全性 → 摄像头」里给终端打开，再重启终端。摄像头不止一个时（例如 iPhone 连续互通相机）换 `0` 为其他编号。
 
+Unlocked-camera mode opens a live preview with face landmarks by default. Focus the preview window and press **Space** to start collecting; **Q**, **Esc**, or closing the window stops the run. The overlay shows pose progress and whether a face is detected. Command completion describes the control host's output, not measured physical motion. Images saved in the dataset have no overlay. Preview inference adds processing time; use `--no-preview` for unattended collection, or `--preview` to enable it with a locked camera. Stopping after collection starts attempts to return the motors to neutral and releases algorithm control; verify the robot's position separately on hardware.
+
 ## 逻辑角度与物理角度
 
 在当前系统里有两层概念：

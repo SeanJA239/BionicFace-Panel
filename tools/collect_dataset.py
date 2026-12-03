@@ -44,6 +44,7 @@ import random
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -53,7 +54,7 @@ import cv2
 
 from bionic_face_client import Channel, FaceClient, FaceClientError
 from camera_capture import Camera, CameraError, CaptureConfig, Frame
-from facemesh import DEFAULT_MODEL, LandmarkExtractor
+from facemesh import DEFAULT_MODEL, FaceReading, LandmarkExtractor
 from sampling import Sampler
 from unlocked_camera import UnlockedCamera
 
@@ -63,6 +64,50 @@ HOLD_HZ = 25.0
 OWNER = "algorithm"
 # OpenCV's V4L2 backend streams through 4 buffers; one more covers a frame in flight.
 STALE_FRAMES = 5
+
+
+class Preview:
+    """Main-thread camera preview; overlays never touch the saved image."""
+
+    title = "BionicFace collection"
+
+    def __init__(self, camera: Camera | UnlockedCamera, extractor: LandmarkExtractor) -> None:
+        self.camera = camera
+        self.extractor = extractor
+        self.status = "Ready - SPACE to start"
+        cv2.namedWindow(self.title, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(self.title, 800, 700)
+
+    def show(self, frame: Frame, reading: FaceReading | None) -> int:
+        image = frame.image.copy()
+        if reading is not None:
+            for x, y in reading.landmarks:
+                cv2.circle(image, (round(float(x)), round(float(y))), 1, (80, 230, 110), -1)
+        image = cv2.copyMakeBorder(image, 80, 0, 0, 0, cv2.BORDER_CONSTANT)
+        face_status = "No face detected" if reading is None else "Face detected"
+        for y, text in ((24, self.status), (52, f"{face_status} | Q / Esc: stop")):
+            cv2.putText(
+                image,
+                text,
+                (12, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                (255, 255, 255),
+                1,
+                cv2.LINE_AA,
+            )
+        cv2.imshow(self.title, image)
+        key = cv2.waitKey(1) & 0xFF
+        if key in (27, ord("q")) or cv2.getWindowProperty(self.title, cv2.WND_PROP_VISIBLE) < 1:
+            raise KeyboardInterrupt
+        return key
+
+    def update(self) -> int:
+        frame = self.camera.grab()
+        return self.show(frame, self.extractor.read(frame.image))
+
+    def close(self) -> None:
+        cv2.destroyWindow(self.title)
 
 
 class TargetHold:
@@ -175,7 +220,11 @@ class FrameLogTail:
         return False
 
     def wait_until_reached(
-        self, expected: dict[int, float], tolerance: float, timeout: float
+        self,
+        expected: dict[int, float],
+        tolerance: float,
+        timeout: float,
+        on_wait: Callable[[], object] | None = None,
     ) -> bool:
         """Waits until every commanded motor is owned by us and at its angle.
 
@@ -191,6 +240,8 @@ class FrameLogTail:
                 for motor_id, angle in expected.items()
             ):
                 return True
+            if on_wait is not None:
+                on_wait()
             time.sleep(0.005)
         return False
 
@@ -301,12 +352,21 @@ def collect(args: argparse.Namespace) -> int:
                 if not locked:
                     print("UNLOCKED CAMERA: pipeline test only, not training data\n")
 
-                hold.start()
                 with (
                     LandmarkExtractor(args.model, full=True) as extractor,
                     (out_dir / "samples.jsonl").open("w", encoding="utf-8") as meta,
+                    contextlib.ExitStack() as stack,
                 ):
+                    preview = None
+                    if args.preview:
+                        preview = Preview(camera, extractor)
+                        stack.callback(preview.close)
+                        while preview.update() != ord(" "):
+                            pass
+                    hold.start()
                     for index, step in enumerate(plan):
+                        if preview is not None:
+                            preview.status = f"Pose {index + 1}/{len(plan)} ({step.kind}) - moving"
                         target = step.target
                         hold.set(target)
                         expected = {
@@ -317,9 +377,15 @@ def collect(args: argparse.Namespace) -> int:
                             expected,
                             args.settle_tolerance_deg,
                             args.settle_timeout_ms / 1000.0,
+                            on_wait=None if preview is None else preview.update,
                         )
                         hold.check()
-                        time.sleep(args.extra_ms / 1000.0)
+                        if preview is None:
+                            time.sleep(args.extra_ms / 1000.0)
+                        else:
+                            deadline = time.monotonic() + args.extra_ms / 1000.0
+                            while time.monotonic() < deadline:
+                                preview.update()
 
                         frame = fresh_frame(camera)
                         tail.drain()
@@ -369,6 +435,10 @@ def collect(args: argparse.Namespace) -> int:
                         }
                         meta.write(json.dumps(record) + "\n")
                         written += 1
+                        if preview is not None:
+                            state = "command reached" if settled else "command timeout"
+                            preview.status = f"Saved {written}/{len(plan)} - {state}"
+                            preview.show(frame, reading)
                         if not settled:
                             print(f"  sample {index}: pose never settled, recorded anyway")
                         if (index + 1) % 10 == 0:
@@ -463,6 +533,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     parser.add_argument(
+        "--preview",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="show live landmarks; SPACE starts, Q/Esc stops (default on for unlocked cameras)",
+    )
+    parser.add_argument(
         "--channels",
         default=None,
         help="comma-separated independent motor names (default: all but neck)",
@@ -478,11 +554,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--extra-ms", type=float, default=300.0)
     parser.add_argument("--jpeg-quality", type=int, default=92)
     args = parser.parse_args(argv)
+    if args.preview is None:
+        args.preview = args.unlocked_camera is not None
 
     try:
         return collect(args)
     except KeyboardInterrupt:
-        print("interrupted; motors returned to neutral and released", file=sys.stderr)
+        print(
+            "interrupted; neutral return and release attempted if collection started",
+            file=sys.stderr,
+        )
         return 130
     except (CameraError, FaceClientError, FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

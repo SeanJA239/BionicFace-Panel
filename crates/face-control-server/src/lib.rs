@@ -1,4 +1,4 @@
-//! Authenticated WebSocket ingress for normalized algorithm targets.
+//! Authenticated WebSocket ingress for normalized targets and calibrated servo angles.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -505,7 +505,14 @@ async fn handle_message(
         }
     };
     match message {
-        ClientMessage::Targets { sequence, values } => {
+        ClientMessage::Targets {
+            sequence,
+            ref values,
+        }
+        | ClientMessage::Angles {
+            sequence,
+            ref values,
+        } => {
             if last_sequence.is_some_and(|previous| sequence <= previous) {
                 send_error(
                     socket,
@@ -516,7 +523,12 @@ async fn handle_message(
                 .await;
                 return MessageOutcome::Continue;
             }
-            if let Err(error) = state.control.set_algorithm_targets(&values) {
+            let result = if matches!(message, ClientMessage::Angles { .. }) {
+                state.control.set_algorithm_angles(values)
+            } else {
+                state.control.set_algorithm_targets(values)
+            };
+            if let Err(error) = result {
                 send_error(socket, "invalid_target", &error.to_string(), false).await;
                 return MessageOutcome::Continue;
             }
@@ -566,6 +578,10 @@ enum ClientMessage {
         token: String,
     },
     Targets {
+        sequence: u64,
+        values: BTreeMap<String, f32>,
+    },
+    Angles {
         sequence: u64,
         values: BTreeMap<String, f32>,
     },
@@ -719,6 +735,60 @@ mod tests {
         assert_eq!(error["fatal"], true);
 
         drop(first);
+        handle.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn angles_use_output_units_and_share_snapshot_rules() {
+        let (control, _temp) = service();
+        let handle = start(Arc::clone(&control), ServerConfig::default())
+            .await
+            .unwrap();
+        let mut client = connect(&handle).await;
+        hello(&mut client, handle.token()).await;
+        let channels = control.channels();
+        let motor = channels
+            .iter()
+            .find(|c| c.enabled && c.offset != 0.0)
+            .unwrap();
+        let retired = channels.iter().find(|c| !c.enabled).unwrap();
+        send(
+            &mut client,
+            json!({"type":"angles","sequence":1,"values":{motor.name.clone():motor.min_applied}}),
+        )
+        .await;
+        assert_eq!(receive(&mut client).await["sequence"], 1);
+        let state = control.runtime_state();
+        assert_eq!(state.target_logical[motor.id], motor.min_logical);
+        assert_eq!(state.target_applied[motor.id], motor.min_applied);
+        for invalid in [
+            json!({motor.name.clone():motor.max_applied + 1.0}),
+            json!({motor.name.clone():motor.max_applied, retired.name.clone():retired.neutral_applied}),
+        ] {
+            send(
+                &mut client,
+                json!({"type":"angles","sequence":2,"values":invalid}),
+            )
+            .await;
+            assert_eq!(receive(&mut client).await["code"], "invalid_target");
+            assert_eq!(
+                control.runtime_state().target_applied[motor.id],
+                motor.min_applied
+            );
+        }
+        send(
+            &mut client,
+            json!({"type":"targets","sequence":1,"values":{}}),
+        )
+        .await;
+        assert_eq!(receive(&mut client).await["code"], "invalid_sequence");
+        send(
+            &mut client,
+            json!({"type":"angles","sequence":2,"values":{}}),
+        )
+        .await;
+        assert_eq!(receive(&mut client).await["sequence"], 2);
+        assert_eq!(control.runtime_state().owners[motor.id], None);
         handle.shutdown().await.unwrap();
     }
 

@@ -6,7 +6,8 @@ then reduced to mean displacement per face region in per-mille of face width --
 the unit noise_floor.py reports.
 
 * Drift: every neutral frame against the first one.
-* Response (sweep sessions): every excursion against the neutral frame just
+* Neck sweeps use relative head rotations before facial alignment.
+* Facial response (sweep sessions): every excursion against the neutral frame just
   before it. The noise threshold comes from the same session: mean + 3 sigma of
   the change between consecutive neutral frames. A channel that stays below it
   in every region and every blendshape is reported as having no visible effect.
@@ -35,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 
 from facemesh import regions
@@ -115,7 +117,12 @@ def responses(frames: list[Frame]) -> list[Response]:
     by_id = {frame.raw["id"]: frame for frame in frames}
     for frame in frames:
         before = by_id.get(frame.raw["id"] - 1)
-        if frame.raw["kind"] == "sweep" and before and before.raw["kind"] == "neutral":
+        if (
+            frame.raw["kind"] == "sweep"
+            and not frame.raw["channel"].startswith("neck")
+            and before
+            and before.raw["kind"] == "neutral"
+        ):
             grouped[frame.raw["channel"], frame.raw["level"]].append((before, frame))
     result = []
     for (channel, level), pairs in grouped.items():
@@ -130,6 +137,86 @@ def responses(frames: list[Frame]) -> list[Response]:
             )
         )
     return result
+
+
+def head_rotation(frame: Frame) -> np.ndarray | None:
+    matrix = np.asarray(frame.raw.get("head_transform"), dtype=float)
+    if matrix.shape != (4, 4) or not np.isfinite(matrix).all():
+        return None
+    rotation = matrix[:3, :3]
+    if np.linalg.det(rotation) <= 0:
+        return None
+    u, _, vt = np.linalg.svd(rotation)
+    return u @ vt
+
+
+def neck_report(session: Path, frames: list[Frame]) -> list[str]:
+    rotations = {f.raw["id"]: head_rotation(f) for f in frames}
+    neutral = {f.raw["id"]: rotations[f.raw["id"]] for f in frames if f.raw["kind"] == "neutral"}
+    groups = defaultdict(list)
+    skipped = 0
+    with (session / "neck_response.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(
+            [
+                "sample",
+                "channel",
+                "level",
+                "rx_deg",
+                "ry_deg",
+                "rz_deg",
+                "turn_deg",
+                "return_error_deg",
+            ]
+        )
+        for frame in frames:
+            row = frame.raw
+            if row["kind"] != "sweep" or not row["channel"].startswith("neck"):
+                continue
+            index = row["id"]
+            before, current, after = (
+                neutral.get(index - 1),
+                rotations[index],
+                neutral.get(index + 1),
+            )
+            if before is None or current is None:
+                skipped += 1
+                continue
+            vector = np.degrees(cv2.Rodrigues(current @ before.T)[0].ravel())
+            turn = float(np.linalg.norm(vector))
+            error = (
+                None
+                if after is None
+                else float(np.degrees(np.linalg.norm(cv2.Rodrigues(after @ before.T)[0])))
+            )
+            key = row["channel"], row["level"]
+            writer.writerow([index, *key, *vector, turn, error])
+            groups[key].append((turn, error))
+    lines = [
+        "",
+        "## Neck sweep (camera-relative rotation)",
+        "",
+        "Each move uses the preceding neutral. Return error compares the two adjacent neutrals. "
+        "See neck_response.csv for signed rotation-vector components in camera axes. "
+        "These estimates describe head motion, not servo angles.",
+        "",
+        f"Usable sweeps missing a baseline or valid head transform: {skipped}.",
+        "",
+        "| Channel | Level | Pairs | Mean turn (deg) | SD (deg) | Max return error (deg) |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for (channel, level), pairs in groups.items():
+        turns = [turn for turn, _ in pairs]
+        errors = [error for _, error in pairs if error is not None]
+        spread = f"{np.std(turns, ddof=1):.2f}" if len(turns) > 1 else "n/a"
+        worst = f"{max(errors):.2f}" if errors else "n/a"
+        lines.append(
+            f"| {channel} | {level:+.4f} | {len(turns)} | {np.mean(turns):.2f} "
+            f"| {spread} | {worst} |"
+        )
+    if not groups:
+        lines.append("\nNo valid paired neck measurements.")
+    return lines
 
 
 def analyze(session: Path) -> str:
@@ -149,6 +236,10 @@ def analyze(session: Path) -> str:
         "| sample | minutes | " + " | ".join(regions()) + " |",
         "| --- | --- |" + " --- |" * len(regions()),
     ]
+    if manifest.get("subject") != "robot" or manifest.get("camera_locked") is not True:
+        lines.insert(
+            2, "> Pipeline test only. Do not infer robot response or train on these data.\n"
+        )
     start = neutrals[0].raw["timestamp_ns"]
     # A sweep has hundreds of neutral frames; ten evenly spaced ones show the trend.
     picks = np.unique(np.linspace(0, len(neutrals) - 1, min(10, len(neutrals))).astype(int))
@@ -158,6 +249,11 @@ def analyze(session: Path) -> str:
         cells = " | ".join(f"{v:.2f}" for v in shift.values())
         lines.append(f"| {frame.raw['id']} | {minutes:.1f} | {cells} |")
 
+    if any(name.startswith("neck") for name in manifest.get("sampled_channels", {}).values()):
+        if manifest["plan"]["kind"] == "sweep":
+            lines += neck_report(session, frames)
+        else:
+            lines.append("\nUse a separate neck sweep to measure response to neck motion.")
     found = responses(frames)
     if found:
         if len(neutrals) < MIN_NEUTRALS:

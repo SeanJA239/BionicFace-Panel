@@ -1,5 +1,7 @@
 # BionicFace Panel 配置与运行指南
 
+For headless deployment, follow [Hardware handoff](hardware.md). Run the read-only status check before starting the panel. A control connection immediately sends initial setpoints.
+
 接下来你们实际使用时，建议固定成这条顺序：
 
 1. 修改 `config/face.toml`，同步到树莓派（例如 `git pull`）
@@ -18,7 +20,7 @@
   - 以 100Hz 插值并通过 UDP JSON 下发
 - 树莓派：
   - 作为极简 UDP 执行器
-  - 不再负责限位与插值
+  - Rejects a frame with any wired output outside calibration. The host handles interpolation and offsets.
 
 上位机和树莓派读取同一个 `config/face.toml`。连接时两边比对文件的 SHA-256，不一致则拒绝连接。
 

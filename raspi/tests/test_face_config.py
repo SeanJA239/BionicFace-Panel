@@ -44,6 +44,8 @@ def test_load_builds_motor_map_and_hashes_file_bytes(tmp_path):
         {5: {"board": 3}},
         {5: {"board": 0, "channel": 4}},
         {5: {"channel": None}},
+        {5: {"channel": 16}},
+        {5: {"channel": -1}},
     ],
 )
 def test_load_rejects_inconsistent_configs(tmp_path, override):

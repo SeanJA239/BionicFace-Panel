@@ -219,6 +219,13 @@ class FrameLogTail:
             time.sleep(0.01)
         return False
 
+    def reached(self, expected: dict[int, float], tolerance: float) -> bool:
+        return self.last is not None and all(
+            self.last["owners"][motor_id] == OWNER
+            and abs(self.last["applied"][motor_id] - angle) <= tolerance
+            for motor_id, angle in expected.items()
+        )
+
     def wait_until_reached(
         self,
         expected: dict[int, float],
@@ -233,12 +240,7 @@ class FrameLogTail:
         """
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            self.drain()
-            if self.last is not None and all(
-                self.last["owners"][motor_id] == OWNER
-                and abs(self.last["applied"][motor_id] - angle) <= tolerance
-                for motor_id, angle in expected.items()
-            ):
+            if self.drain() and self.reached(expected, tolerance):
                 return True
             if on_wait is not None:
                 on_wait()
@@ -315,7 +317,7 @@ def collect(args: argparse.Namespace) -> int:
                 f"to the Pi, and is --log-root its log directory?"
             )
 
-        (out_dir / "images").mkdir(parents=True, exist_ok=True)
+        (out_dir / "images").mkdir(parents=True, exist_ok=False)
         hold = TargetHold(face)
         written = 0
         undetected = 0
@@ -388,18 +390,26 @@ def collect(args: argparse.Namespace) -> int:
                                 preview.update()
 
                         frame = fresh_frame(camera)
-                        tail.drain()
+                        hold.check()
+                        if not tail.wait_for_frames(0.1):
+                            raise CameraError(
+                                "host log stalled during capture; check the connection"
+                            )
+                        settled = settled and tail.reached(expected, args.settle_tolerance_deg)
                         logged = tail.last or {}
                         reading = extractor.read(frame.image)
                         if reading is None:
                             undetected += 1
 
                         name = f"{index:05d}.jpg"
-                        cv2.imwrite(
+                        if not cv2.imwrite(
                             str(out_dir / "images" / name),
                             frame.image,
                             [cv2.IMWRITE_JPEG_QUALITY, args.jpeg_quality],
-                        )
+                        ):
+                            raise CameraError(
+                                f"failed to save {name}; check disk space and permissions"
+                            )
                         normalized: list[float | None] = [None] * len(welcome.channels)
                         for channel_name, value in target.items():
                             normalized[by_name[channel_name].id] = value
@@ -434,13 +444,16 @@ def collect(args: argparse.Namespace) -> int:
                             "image": f"images/{name}",
                         }
                         meta.write(json.dumps(record) + "\n")
+                        meta.flush()
                         written += 1
                         if preview is not None:
                             state = "command reached" if settled else "command timeout"
                             preview.status = f"Saved {written}/{len(plan)} - {state}"
                             preview.show(frame, reading)
                         if not settled:
-                            print(f"  sample {index}: pose never settled, recorded anyway")
+                            print(
+                                f"  sample {index}: target unconfirmed at capture, recorded anyway"
+                            )
                         if (index + 1) % 10 == 0:
                             print(f"  {index + 1}/{len(plan)} ({undetected} without a face)")
         finally:
@@ -565,7 +578,7 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 130
-    except (CameraError, FaceClientError, FileNotFoundError, ValueError) as exc:
+    except (CameraError, FaceClientError, OSError, ValueError, cv2.error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

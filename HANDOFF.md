@@ -27,7 +27,7 @@ Raspberry Pi（会话校验、看门狗、PCA9685 执行）
 33 路舵机（28/29 退役）
 ```
 
-树莓派保持「简单执行器」定位，不负责限位、offset、控制来源仲裁、回放或算法映射。
+The executor rejects out-of-range frames before writing changed outputs. The host owns offsets, arbitration, playback and algorithm mapping. See [hardware handoff](docs/hardware.md) for commissioning and diagnostics.
 
 ## 2. 当前仓库状态
 
@@ -142,7 +142,7 @@ Python 算法和图形界面可能位于同一台机器，也可能位于不同�
 采用「独立算法输入服务 + 纯 Python 客户端」：
 
 - 服务端作为宿主适配层运行，内部调用同一个 `face-control::ControlService`。
-- Python 算法通过 WebSocket JSON 发送归一化目标。
+- Algorithms can send calibrated `angles` or normalized `targets` directly over WebSocket JSON without importing the Python client.
 - Tauri 宿主和 `face-ctl serve` 复用同一个服务端 crate。
 - `face-control` 保持不了解 WebSocket、Tauri 和 Python。
 
@@ -151,7 +151,7 @@ Python 算法和图形界面可能位于同一台机器，也可能位于不同�
 ### 4.2 未选择的方案
 
 - **Python / Rust 绑定（PyO3）**：算法进程会成为唯一控制宿主，不便于另一台电脑上的界面参与仲裁；Python 版本和平台变化后还需要重新构建 wheel。
-- **算法直接向树莓派发 UDP**：会绕过限位、offset、仲裁、插值和日志。
+- Direct UDP to the Pi bypasses host arbitration, interpolation and logging. Use the authenticated WebSocket endpoint for algorithm commands.
 - **远程 UI 连接常驻服务**：当前没有实际需求，会显著扩大状态同步和权限模型；本阶段不做。
 - **云端控制服务**：100 Hz 硬件控制不应依赖公网可用性和时延；本阶段不做。
 
@@ -200,11 +200,11 @@ Python 算法和图形界面可能位于同一台机器，也可能位于不同�
 }
 ```
 
-约束：
+Alternatively, send `{"type":"angles","sequence":43,"values":{"eyebrow_left_inner":170}}`. Angles use the `welcome` channel's `minApplied..maxApplied` scale, including its offset. The server subtracts that offset before passing the target to the shared logical control path. Both forms replace the algorithm snapshot atomically and share one sequence counter and timeout.
 
 - `sequence` 在一次连接内必须严格递增。
 - 电机使用 `face.toml` 中的名字，不使用板号或 PCA9685 通道。
-- 值必须是有限数且位于 `[-1, 1]`。
+- `targets` values must be finite and within `[-1, 1]`. `angles` values must be finite and within the channel's calibrated output limits.
 - 未知或 disabled 电机使整条消息失败，不做部分应用。
 - 一条合法 `targets` 消息原子更新算法来源持有的全部电机。
 - 客户端可发送 `{"type":"release"}` 主动释放算法来源持有的全部电机并保持连接。
@@ -257,7 +257,7 @@ Python 算法和图形界面可能位于同一台机器，也可能位于不同�
 ### 5.5 超时与故障语义
 
 - 默认 `algorithm_timeout = 500 ms`，属于宿主运行设置，不写入硬件标定文件 `face.toml`。
-- 只有通过完整校验的 `targets` 消息刷新超时；WebSocket 的 ping / pong 不刷新目标有效期。
+- Only valid `targets` or `angles` snapshots refresh the timeout. WebSocket ping and pong do not.
 - 超时、客户端断开或主动 `release` 都释放算法来源持有的全部电机，并记录事件。
 - 释放后，有下层来源时回落到下层；没有下层来源时保持最后目标，不自动回中位。
 - 控制宿主进程崩溃时，树莓派现有 0.5 秒 UDP 看门狗关闭 PWM，这是最终硬件兜底。

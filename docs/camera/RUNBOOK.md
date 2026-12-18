@@ -217,7 +217,7 @@ uv run python tools/camera_capture.py lock        # 变了就重锁
 
 ## 7. 真机首测（迁移后的标定第一次上电）
 
-`face.toml` 的限位和中性是从 `main` 按 ×2 换算来的，没有在真机上验证过。全程有人守着电源开关，前一步不对就停。
+Follow the [hardware handoff](../hardware.md) for the no-motion check and neck analysis. The limits and neutrals migrated from `23d6f39` use twice the previous command scale. Verify the resulting pulse positions before attaching linkages. Keep someone at the power switch throughout testing.
 
 1. **同步树莓派**：树莓派必须运行本分支的 `raspi/` 和同一份 `config/face.toml`。旧的 `bionicface_runtime` 仓库是旧协议，不能用。Python 需要 3.11+。
 2. **核对量程，先断开连杆**：任选一个舵机，把连杆从摇臂上拆下，再启动 `servo_server.py` 和面板。连接后所有电机会立即去中性位，没有缓动，所以其余舵机此时不要供电。对照 `face.toml` 注释里的 180 量程角度：实际位置应与 `main` 上相同。差一倍就停，说明 ×2 换算不成立。
@@ -226,7 +226,7 @@ uv run python tools/camera_capture.py lock        # 变了就重锁
 5. **起服务**：`cargo run -p face-ctl -- --pi <ip>:6000 serve`，另一个终端 `export BIONIC_FACE_TOKEN=<token>`。
 6. **相机**：过一遍 §2，在最终布光下重测噪声底。
 7. **单通道试扫**：`.venv/bin/python tools/collect_dataset.py --subject robot --plan sweep --channels eyebrow_left_inner --amplitude 0.1 --repeats 1`。
-8. **全通道扫描**：先 `--plan sweep --amplitude 0.3`，没有异响、卡滞再放大到 0.6、1.0。两遍约 400 个姿态，十分钟左右。
+8. **Expand coverage gradually.** Only include channels whose directions, limits and mechanical coupling have been verified. The default facial plan includes the jaw pairs. No amplitude is guaranteed safe by the software.
 9. **分析**：`.venv/bin/python tools/analyze_session.py dataset/<会话>`。`No visible effect` 的通道先查接线和连杆，不要直接从采样里去掉。
 10. **随机采集**：`--plan random --samples 50`，用 `dataset_browser.py` 抽查，再加到 500–1000。每 200 个样本目检鱼线和皮肤粘接点。
 

@@ -1,6 +1,7 @@
 """UDP message parsing, host session and link watchdog for the servo executor.
 
-PC -> Pi:  {"type": "hello"}
+PC -> Pi:  {"type": "status"} (read-only, never acquires a session)
+           {"type": "hello"}
            {"type": "frame", "frameId": ..., "angles": [33 numbers], ...}
            {"type": "bye"}  (ends the session; the watchdog covers a lost bye)
 Pi -> PC:  {"type": "welcome", "accepted": bool, "configHash": "<sha256 of face.toml>"}
@@ -18,6 +19,11 @@ Address = tuple[str, int]
 
 
 @dataclass(frozen=True)
+class Status:
+    pass
+
+
+@dataclass(frozen=True)
 class Hello:
     pass
 
@@ -32,12 +38,14 @@ class Frame:
     angles: list[float]
 
 
-def parse_message(packet: bytes) -> Hello | Bye | Frame:
+def parse_message(packet: bytes) -> Status | Hello | Bye | Frame:
     """Parse one datagram, or raise ValueError."""
     payload = json.loads(packet)
     if not isinstance(payload, dict):
         raise ValueError("message must be a JSON object")
     kind = payload.get("type")
+    if kind == "status":
+        return Status()
     if kind == "hello":
         return Hello()
     if kind == "bye":
@@ -71,11 +79,11 @@ class Session:
         self.owner: Address | None = None
         self._last_seen = 0.0
 
-    def _active(self, now: float) -> bool:
+    def active(self, now: float) -> bool:
         return self.owner is not None and now - self._last_seen <= self.timeout
 
     def hello(self, addr: Address, now: float) -> bool:
-        if self._active(now) and addr != self.owner:
+        if self.active(now) and addr != self.owner:
             return False
         self.owner = addr
         self._last_seen = now

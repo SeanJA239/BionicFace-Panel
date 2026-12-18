@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import signal
@@ -12,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import face_config
 from face_config import PiConfig
-from protocol import Bye, Frame, Hello, Session, Watchdog, parse_message, welcome
+from protocol import Bye, Frame, Hello, Session, Status, Watchdog, parse_message, welcome
 
 if TYPE_CHECKING:
     from adafruit_servokit import ServoKit
@@ -46,11 +47,17 @@ def wired(config: PiConfig) -> list[tuple[int, int]]:
     return [output for output in config.motor_map if output is not None]
 
 
-def apply_angles(kits: dict[int, ServoKit], config: PiConfig, angles: list[float]) -> None:
-    for output, angle in zip(config.motor_map, angles, strict=True):
-        if output is not None:
+def apply_angles(
+    kits: dict[int, ServoKit], config: PiConfig, angles: list[float], previous: list[float] | None
+) -> None:
+    # Validate the entire frame before the first I2C write.
+    for index, (angle, (low, high)) in enumerate(zip(angles, config.limits, strict=True)):
+        if config.motor_map[index] is not None and not low <= angle <= high:
+            raise ValueError(f"motor {index} angle {angle} outside {low}..{high}")
+    for index, output in enumerate(config.motor_map):
+        if output is not None and (previous is None or angles[index] != previous[index]):
             board, channel = output
-            kits[board].servo[channel].angle = angle
+            kits[board].servo[channel].angle = angles[index]
 
 
 def release_all(kits: dict[int, ServoKit], config: PiConfig) -> None:
@@ -97,6 +104,8 @@ def main() -> None:
     signal.signal(signal.SIGTERM, request_stop)
 
     rejected_hosts: set[tuple[str, int]] = set()
+    applied_frames = 0
+    previous = None
     try:
         while not stop:
             try:
@@ -112,7 +121,16 @@ def main() -> None:
                     LOGGER.warning("Skipping invalid packet from %s: %s", addr, exc)
                     message = None
 
-                if isinstance(message, Hello):
+                if isinstance(message, Status):
+                    status = {
+                        "type": "status",
+                        "configHash": config.sha256,
+                        "dryRun": args.dry_run,
+                        "busy": session.active(now),
+                        "appliedFrames": applied_frames,
+                    }
+                    server.sendto(json.dumps(status).encode(), addr)
+                elif isinstance(message, Hello):
                     accepted = session.hello(addr, now)
                     server.sendto(welcome(accepted, config.sha256), addr)
                     if accepted:
@@ -125,13 +143,17 @@ def main() -> None:
                         LOGGER.info("Host %s ended the session, releasing all servos", addr)
                         watchdog.disarm()
                         release_all(kits, config)
+                        previous = None
                 elif isinstance(message, Frame):
                     if session.accepts_frame(addr, now):
                         try:
-                            apply_angles(kits, config, message.angles)
+                            apply_angles(kits, config, message.angles, previous)
                         except ValueError as exc:
+                            previous = None
                             LOGGER.warning("Skipping frame: %s", exc)
                         else:
+                            previous = message.angles
+                            applied_frames += 1
                             watchdog.feed(now)
                     elif addr not in rejected_hosts:
                         rejected_hosts.add(addr)
@@ -142,6 +164,7 @@ def main() -> None:
                     "No valid frame for %.2fs, releasing all servos", config.watchdog_timeout_s
                 )
                 release_all(kits, config)
+                previous = None
     finally:
         release_all(kits, config)
         server.close()

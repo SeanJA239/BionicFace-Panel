@@ -569,15 +569,38 @@ impl ControlService {
         &self,
         normalized: &BTreeMap<String, f32>,
     ) -> Result<RuntimeState> {
+        self.algorithm_snapshot(normalized, MotorChannel::logical_from_normalized)
+    }
+
+    /// Accepts calibrated output setpoints, including the offset exactly once.
+    pub fn set_algorithm_angles(&self, angles: &BTreeMap<String, f32>) -> Result<RuntimeState> {
+        self.algorithm_snapshot(angles, |channel, angle| {
+            ensure!(channel.enabled, "motor {:?} is disabled", channel.name);
+            ensure!(
+                (channel.min_applied..=channel.max_applied).contains(&angle),
+                "motor {:?} angle {angle} outside {}..{}",
+                channel.name,
+                channel.min_applied,
+                channel.max_applied
+            );
+            Ok(angle - channel.offset)
+        })
+    }
+
+    fn algorithm_snapshot(
+        &self,
+        values: &BTreeMap<String, f32>,
+        to_logical: impl Fn(&MotorChannel, f32) -> Result<f32>,
+    ) -> Result<RuntimeState> {
         let mut targets = [None; MOTOR_COUNT];
-        for (name, &value) in normalized {
+        for (name, &value) in values {
             let channel = self
                 .config
                 .channels
                 .iter()
                 .find(|channel| channel.name == *name)
                 .with_context(|| format!("unknown motor {name:?}"))?;
-            targets[channel.id] = Some(channel.logical_from_normalized(value)?);
+            targets[channel.id] = Some(to_logical(channel, value)?);
         }
 
         let mut state = self.lock();

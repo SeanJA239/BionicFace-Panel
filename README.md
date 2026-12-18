@@ -1,5 +1,7 @@
 # BionicFace Panel
 
+Start with the [hardware handoff](docs/hardware.md) for a local dry run, a read-only Pi check, direct servo commands over WebSocket and the first camera session. On a Linux, WSL or Mac host with Rust and the tools environment, run `.venv/bin/python scripts/check_stack.py` without connecting hardware.
+
 用于仿生人脸前期硬件标定与数据采集的桌面控制台。
 
 当前架构不是“AI 直接控制表情”，而是一个面向实验阶段的 33 通道可视化控制系统：
@@ -51,7 +53,7 @@
 
 ### 3. 算法输入服务
 
-共享服务位于 [crates/face-control-server](crates/face-control-server)，通过带临时令牌鉴权的 WebSocket 接收 `[-1, 1]` 归一化完整快照，再调用同一个 `face-control` 核心参与 `Manual > Playback > Algorithm` 仲裁。桌面端和 `face-ctl serve` 都可作为宿主；服务默认只监听本机，局域网监听必须显式开启。
+[face-control-server](crates/face-control-server) accepts authenticated WebSocket snapshots from any language. Send `angles` for calibrated output setpoints or `targets` for normalized values. Both use the same `Manual > Playback > Algorithm` priority in the panel and `face-ctl serve`. The project Python client is optional for algorithm authors.
 
 ### 4. 树莓派执行器
 
@@ -63,7 +65,7 @@
 
 - 监听 UDP 端口
 - 握手：回复配置哈希；同一时间只接受一台上位机（会话），其他来源的帧被丢弃
-- 解析包含 `angles` 数组的 JSON，直接将角度写入 PCA9685
+- Validate every wired setpoint against the calibration before writing changed outputs to the PCA9685. `scripts/ping_test.py` queries status without moving servos.
 - 看门狗：超过 `watchdog_timeout_s`（默认 0.5 秒）未收到合法帧时关闭所有 PWM 输出，退出时同样释放
 
 树莓派不负责：
@@ -206,7 +208,7 @@ with FaceClient("ws://127.0.0.1:7000", token=token) as face:
 - `preview.py`、`latency_check.py`、`noise_floor.py`、`calibrate_intrinsics.py`：取景、时延、关键点噪声底、内参标定
 - `collect_dataset.py`：作为算法客户端发送目标（`--plan random` 拉丁超立方随机，或 `--plan sweep` 逐通道扫描），定期插入中性参考帧；读宿主会话日志 `frames.jsonl` 判断到位后拍照，并记录关键点、blendshape 分数（`blendshapes`）和 4×4 头姿矩阵（`head_transform`）
 - `dataset_browser.py`：逐张人工抽检采集结果
-- `analyze_session.py`：刚体对齐后按区域统计中性漂移，扫描会话另出通道响应表（`analysis.md` 和两个 CSV）
+- `analyze_session.py` writes `analysis.md`, facial sweep response CSVs and a separate `neck_response.csv` for neck sweeps. A host log confirms commanded output only.
 
 ```bash
 .venv/bin/pip install --group tools -e clients/python

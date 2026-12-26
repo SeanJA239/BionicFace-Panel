@@ -84,6 +84,13 @@ const MIRROR_PAIRS: ReadonlyArray<readonly [number, number]> = [
   // equal-degree nod produced unequal devs -- a spurious ~0.085 tilt in the
   // front view and an underestimated pitch in the side inset.
   [31, 30],
+  // Scale-sharing ONLY, like the neck: 32 (jaw_left_upper) is the mirror-
+  // mounted partner of 25 on the jaw-open axis. tools/sampling.py drives it as
+  // a follower with equal and opposite DEGREES from neutral; the Rust host on
+  // this branch does not couple them. Both enter jaw open through Math.abs,
+  // so no sign flip is needed, and a shared scale makes a coupled pair draw
+  // exactly what 25 alone used to.
+  [32, 25],
 ];
 
 /** Degrees of travel each channel's drawn displacement is divided by.
@@ -105,6 +112,7 @@ function renderScales(channels: MotorChannel[]): number[] {
   );
   const scales = [...own];
   for (const [right, left] of MIRROR_PAIRS) {
+    if (own[right] === undefined || own[left] === undefined) continue;
     const shared = Math.max(own[right], own[left]);
     scales[right] = shared;
     scales[left] = shared;
@@ -431,16 +439,23 @@ export function computeFacePose(channels: MotorChannel[], applied: number[]): Fa
   };
   const fixed = (x: number, y: number): Point => [FACE_CENTER[0] + x, FACE_CENTER[1] + y];
 
-  // Channel 25 (jaw_right_upper) is the primary jaw-open axis; direction of
-  // "open" vs "closed" is unconfirmed on real hardware, so distance from
-  // neutral in either direction counts as open.
-  const jawOpen = Math.abs(dev(25)) * JAW_OPEN_RANGE_PX;
+  // Channels 25 (jaw_right_upper) and 32 (jaw_left_upper) are the jaw-open
+  // axis; direction of "open" vs "closed" is unconfirmed on real hardware, so
+  // distance from neutral in either direction counts as open. The pair is
+  // averaged: when 32 follows 25 this equals 25 alone, and when one side is
+  // moved by hand the jaw opens half as far instead of ignoring it. Configs
+  // without channel 32 (main's 32-motor layout) fall back to 25 alone.
+  const hasJawLeftUpper = channels.length > 32 && applied.length > 32;
+  const jawOpenRight = Math.abs(dev(25));
+  const jawOpenLeft = hasJawLeftUpper ? Math.abs(dev(32)) : jawOpenRight;
+  const jawOpen01 = (jawOpenRight + jawOpenLeft) / 2;
+  const jawOpen = jawOpen01 * JAW_OPEN_RANGE_PX;
   const jawX = dev(24) * JAW_SHIFT_RANGE_PX;
 
   // Side-view inset for the depth-axis motions (see faceProfile.ts). Corner
   // choice: the only HUD text is the depth readout at bottom-left and the
   // face stays within x 270..630, so top-right is quiet.
-  const profile = profileGeometry(Math.abs(dev(25)), dev(26), (dev(30) + dev(31)) / 2, [
+  const profile = profileGeometry(jawOpen01, dev(26), (dev(30) + dev(31)) / 2, [
     VIEW_WIDTH - INSET_WIDTH - 12,
     12,
   ]);
@@ -478,9 +493,11 @@ export function computeFacePose(channels: MotorChannel[], applied: number[]): Fa
   // The jaw group (24-27) gets no anchor dots: the outline and the lower
   // teeth ARE its in-plane representation, and 26/27 are depth-axis (see
   // depthReadout). Tongue channels (28/29) are disabled and not rendered.
+  const signed = (value: number) => `${value >= 0 ? "+" : ""}${value.toFixed(2)}`;
   const depthReadout =
-    `jaw open ${Math.abs(dev(25)).toFixed(2)}  shift ${dev(24) >= 0 ? "+" : ""}${dev(24).toFixed(2)}` +
-    `  depth 26:${dev(26) >= 0 ? "+" : ""}${dev(26).toFixed(2)} 27:${dev(27) >= 0 ? "+" : ""}${dev(27).toFixed(2)}`;
+    `下颌张开 ${jawOpen01.toFixed(2)}（右 25: ${jawOpenRight.toFixed(2)}` +
+    `${hasJawLeftUpper ? `，左 32: ${jawOpenLeft.toFixed(2)}` : ""}）` +
+    `  左右 ${signed(dev(24))}  前后 26: ${signed(dev(26))} 27: ${signed(dev(27))}`;
 
   // --- Brows: subject-right (0/1) on screen-left, subject-left (2/3) on
   // screen-right, outer ends sitting higher. ---
@@ -830,15 +847,8 @@ export const FacePreview = memo(function FacePreview({ channels, applied }: Face
           stroke={INSET_FRAME}
           strokeWidth={1}
         />
-        <text
-          x={VIEW_WIDTH - INSET_WIDTH - 7}
-          y={26}
-          fill={HUD_TEXT}
-          fontSize={12}
-          fontFamily="monospace"
-          fontWeight="bold"
-        >
-          SIDE
+        <text x={VIEW_WIDTH - INSET_WIDTH - 7} y={26} fill={HUD_TEXT} fontSize={13}>
+          侧视
         </text>
         {pose.profile.neck.map(([a, b], i) => (
           <line

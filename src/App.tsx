@@ -237,7 +237,7 @@ function App() {
             />
           </div>
         ) : page === "algorithm" ? (
-          <div className="page algorithm-page">
+          <div className="page">
             <AlgorithmPanel
               connected={connected}
               status={algorithm}
@@ -262,7 +262,7 @@ function App() {
               onCopyToken={() =>
                 run(async () => {
                   const token = algorithm.token ?? (await getAlgorithmInputToken());
-                  if (!token) throw new Error("Algorithm input is not running");
+                  if (!token) throw new Error("算法接入未启动");
                   await navigator.clipboard.writeText(token);
                   setAlgorithm((current) => ({ ...current, token }));
                 }, "口令已复制")

@@ -519,29 +519,55 @@ progress {
   max-width: 18rem;
 }
 
-/* Algorithm page: container styles for AlgorithmPanel's own markup. */
+/* Algorithm page */
 
-.algorithm-page .panel {
-  max-width: 40rem;
-}
-
-.algorithm-page .panel-header {
-  display: flex;
-  justify-content: space-between;
+.form-grid {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 18rem);
   align-items: center;
-  gap: 1rem;
-  margin-bottom: 0.5rem;
+  gap: 0.6rem 1rem;
+  margin: 1rem 0;
 }
 
-.algorithm-page .panel-kicker {
-  margin: 0 0 0.1rem;
-  color: var(--muted);
-  font-size: 0.8125rem;
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
 }
 
-.algorithm-page .panel-note,
-.algorithm-empty {
-  color: var(--muted);
+.card {
+  margin-top: 1rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+
+.kv {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.kv code {
+  overflow-wrap: anywhere;
+}
+
+.token {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.client-line {
+  margin: 0 0 0.25rem;
+}
+
+.dot.warn {
+  background: var(--warn);
 }
 
 .service-light {
@@ -552,11 +578,8 @@ progress {
   font-size: 0.8125rem;
 }
 
-.service-light::before,
-.live-dot,
-.warning-dot {
+.service-light::before {
   content: "";
-  flex: 0 0 auto;
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 50%;
@@ -567,133 +590,12 @@ progress {
   color: var(--ok);
 }
 
-.service-light.online::before,
-.live-dot {
+.service-light.online::before {
   background: var(--ok);
 }
 
-.warning-dot {
-  background: var(--warn);
-}
-
-.algorithm-config {
-  display: grid;
-  grid-template-columns: minmax(8rem, 0.5fr) minmax(14rem, 1fr);
-  gap: 0.75rem;
+.error-line {
   margin-top: 1rem;
-}
-
-.compact-field,
-.lan-toggle,
-.algorithm-address,
-.token-row,
-.client-strip {
-  border: 1px solid var(--line);
-  border-radius: 0.75rem;
-}
-
-.compact-field {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: center;
-  gap: 0.6rem;
-  padding: 0.5rem 0.75rem;
-}
-
-.compact-field input {
-  width: 100%;
-  min-width: 0;
-  border: 0;
-  text-align: right;
-}
-
-.compact-field span,
-.lan-toggle small,
-.algorithm-address span,
-.token-row span,
-.client-strip small {
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-
-.lan-toggle {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  padding: 0.5rem 0.75rem;
-}
-
-.lan-toggle span {
-  display: flex;
-  flex-direction: column;
-}
-
-.button-row {
-  display: flex;
-  gap: 0.5rem;
-}
-
-.algorithm-actions {
-  grid-column: 1 / -1;
-}
-
-.algorithm-actions button:first-child {
-  border-color: var(--text);
-  background: var(--text);
-  color: var(--bg);
-}
-
-.algorithm-runtime {
-  display: grid;
-  gap: 0.6rem;
-  margin-top: 1rem;
-}
-
-.algorithm-address,
-.token-row,
-.client-strip {
-  padding: 0.6rem 0.9rem;
-}
-
-.algorithm-address,
-.token-row > div,
-.client-strip div {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  min-width: 0;
-}
-
-.algorithm-address code,
-.token-row code {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.token-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.token-row > .token-actions {
-  flex-direction: row;
-  gap: 0.4rem;
-}
-
-.client-strip {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.algorithm-empty,
-.algorithm-error {
-  margin: 1rem 0 0;
-}
-
-.algorithm-error {
   padding-left: 0.75rem;
   border-left: 2px solid var(--alert);
   color: var(--alert);

@@ -23,11 +23,11 @@ export function AlgorithmPanel({
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
   const clientState = status.client
     ? status.client.timedOut
-      ? "Target timed out"
-      : "Streaming targets"
-    : "Waiting for client";
+      ? "算法程序已连接，但超过 0.5 秒没有发来新目标"
+      : "算法程序正在控制面部"
+    : "等待算法程序连接";
   const clientEndpoint = status.listen?.startsWith("0.0.0.0:")
-    ? `<panel-ip>:${status.listen.slice("0.0.0.0:".length)}`
+    ? `<本机局域网 IP>:${status.listen.slice("0.0.0.0:".length)}`
     : status.listen;
   const showToken = Boolean(status.token && revealedToken === status.token);
   const revealToken = async () => {
@@ -39,103 +39,98 @@ export function AlgorithmPanel({
   };
 
   return (
-    <article className="panel algorithm-panel">
-      <div className="panel-header">
-        <div>
-          <p className="panel-kicker">Algorithm input</p>
-          <h2>Python control bridge</h2>
-        </div>
-        <span className={`service-light ${status.running ? "online" : ""}`}>
-          {status.running ? "Listening" : "Stopped"}
+    <>
+      <div className="page-header">
+        <h2>算法接入</h2>
+        <span className={status.running ? "service-light online" : "service-light"}>
+          {status.running ? "已启动" : "未启动"}
         </span>
       </div>
-
-      <p className="panel-note">
-        Accepts normalized full-face snapshots through the authenticated WebSocket bridge. Manual
-        sliders and playback keep their higher priority.
+      <p className="muted">
+        让表情算法程序（Python）控制这张脸。启动后，把下面的地址和口令交给算法程序；同一时间只允许一个算法程序连接。你在“控制”页手动拖的滑块和正在播放的动作优先于算法。
       </p>
 
-      <div className="algorithm-config">
-        <label className="compact-field">
-          <span>Port</span>
+      <div className="form-grid">
+        <label htmlFor="algorithm-port">端口</label>
+        <input
+          id="algorithm-port"
+          type="number"
+          min={1}
+          max={65535}
+          value={port}
+          disabled={status.running}
+          onChange={(event) => setPort(Number(event.target.value))}
+        />
+        <label htmlFor="algorithm-lan">允许局域网内其他电脑连接</label>
+        <span>
           <input
-            type="number"
-            min={1}
-            max={65535}
-            value={port}
-            disabled={status.running}
-            onChange={(event) => setPort(Number(event.target.value))}
-          />
-        </label>
-        <label className="lan-toggle">
-          <input
+            id="algorithm-lan"
             type="checkbox"
             checked={lan}
             disabled={status.running}
             onChange={(event) => setLan(event.target.checked)}
-          />
-          <span>
-            Allow trusted LAN
-            <small>{lan ? "listen on all interfaces" : "localhost only"}</small>
-          </span>
-        </label>
-        <div className="button-row algorithm-actions">
+          />{" "}
+          <small className="muted">
+            {lan ? "算法程序可以在另一台电脑上运行" : "只允许本机上的算法程序连接"}
+          </small>
+        </span>
+      </div>
+
+      <div className="button-row">
+        {status.running ? (
+          <button type="button" onClick={onStop}>
+            停止
+          </button>
+        ) : (
           <button
             type="button"
-            disabled={!connected || status.running || port < 1 || port > 65535}
+            className="primary"
+            disabled={!connected || port < 1 || port > 65535}
             onClick={() => onStart(lan, port)}
           >
-            Start input
+            启动
           </button>
-          <button type="button" className="secondary" disabled={!status.running} onClick={onStop}>
-            Stop
-          </button>
-        </div>
+        )}
       </div>
 
       {status.running ? (
-        <div className="algorithm-runtime">
-          <div className="algorithm-address">
-            <span>Client endpoint</span>
+        <div className="card">
+          <p>把这两项交给算法程序：</p>
+          <div className="kv">
+            <span className="muted">地址</span>
             <code>ws://{clientEndpoint}/v1/control</code>
-          </div>
-          <div className="token-row">
-            <div>
-              <span>Ephemeral token</span>
+            <span className="muted">口令</span>
+            <span className="token">
               <code>{showToken ? status.token : "••••••••••••••••••••"}</code>
-            </div>
-            <div className="token-actions">
-              <button type="button" className="secondary" onClick={() => void revealToken()}>
-                {showToken ? "Hide" : "Reveal"}
+              <button type="button" onClick={() => void revealToken()}>
+                {showToken ? "隐藏" : "显示"}
               </button>
-              <button type="button" className="secondary" onClick={onCopyToken}>
-                Copy token
+              <button type="button" onClick={onCopyToken}>
+                复制口令
               </button>
-            </div>
+            </span>
           </div>
-          <div className="client-strip">
-            <span className={status.client?.timedOut ? "warning-dot" : "live-dot"} />
-            <div>
-              <strong>{status.client?.clientId ?? clientState}</strong>
-              <small>
-                {status.client
-                  ? `${clientState}${
-                      status.client.lastValidTargetAgoMs === null
-                        ? ""
-                        : ` · ${status.client.lastValidTargetAgoMs} ms ago`
-                    }`
-                  : "Share the endpoint and token with one Python process."}
+          <p className="client-line">
+            <span
+              className={status.client ? (status.client.timedOut ? "dot warn" : "dot on") : "dot"}
+            />
+            {status.client ? `${status.client.clientId}：${clientState}` : clientState}
+            {status.client?.lastValidTargetAgoMs != null ? (
+              <small className="muted">
+                {" "}
+                · 最近一次目标在 {status.client.lastValidTargetAgoMs} 毫秒前
               </small>
-            </div>
-          </div>
+            ) : null}
+          </p>
+          <small className="muted">口令每次启动都会重新生成，停止后失效。</small>
         </div>
       ) : (
-        <p className="algorithm-empty">
-          {connected ? "Ready to start a local input bridge." : "Connect the Raspberry Pi first."}
+        <p className="muted">
+          {connected ? "可以启动了。" : "先在左下角连接树莓派，才能启动算法接入。"}
         </p>
       )}
 
-      {status.lastError ? <p className="algorithm-error">{status.lastError}</p> : null}
-    </article>
+      {status.lastError ? <p className="error-line">{status.lastError}</p> : null}
+    </>
   );
 }

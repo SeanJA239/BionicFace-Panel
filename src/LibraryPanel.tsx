@@ -37,7 +37,7 @@ export function LibraryPanel({
       </p>
 
       {playback ? (
-        <div className="playback">
+        <div className="playback-bar">
           <span>
             正在播放“{playback.sequence}” {playback.elapsedS.toFixed(1)} /{" "}
             {playback.durationS.toFixed(1)} 秒

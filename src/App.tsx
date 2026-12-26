@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlgorithmPanel } from "./AlgorithmPanel";
-import { ControlPage } from "./ControlPage";
+import { ControlPanel, PoseBar } from "./ControlPage";
+import type { RegionKey } from "./channels";
+import { FaceStage } from "./FaceStage";
 import { LibraryPanel } from "./LibraryPanel";
 import {
   type AlgorithmInputStatus,
@@ -49,6 +51,8 @@ type PageKey = (typeof PAGES)[number]["key"];
 
 function App() {
   const [page, setPage] = useState<PageKey>("control");
+  const [region, setRegion] = useState<RegionKey | null>(null);
+  const [hoverChannel, setHoverChannel] = useState<number | null>(null);
   const [endpoint, setEndpoint] = useState(DEFAULT_ENDPOINT);
   const [channels, setChannels] = useState<MotorChannel[]>([]);
   const [runtime, setRuntime] = useState<RuntimeState | null>(null);
@@ -146,6 +150,12 @@ function App() {
     setBusy(false);
   };
 
+  const releaseChannel = (motorId: number | null) =>
+    run(
+      async () => setRuntime(await releaseManual(motorId)),
+      motorId === null ? "已释放全部手动通道" : undefined,
+    );
+
   return (
     <div className="shell">
       <nav className="sidebar" aria-label="主导航">
@@ -156,7 +166,10 @@ function App() {
             key={item.key}
             className="nav-item"
             aria-current={page === item.key ? "page" : undefined}
-            onClick={() => setPage(item.key)}
+            onClick={() => {
+              setPage(item.key);
+              setHoverChannel(null);
+            }}
           >
             {item.label}
           </button>
@@ -191,35 +204,55 @@ function App() {
         </div>
       </nav>
 
-      <main className="main">
-        {!runtime ? (
-          <div className="page">
-            <p className="muted">{status}</p>
-          </div>
-        ) : page === "control" ? (
-          <ControlPage
-            channels={channels}
-            runtime={runtime}
-            library={library}
-            lastFrame={lastFrame}
-            onSetTarget={(motorId, value) =>
-              run(async () => setRuntime(await setMotorTarget(motorId, value)))
-            }
-            onRelease={(motorId) =>
-              run(
-                async () => setRuntime(await releaseManual(motorId)),
-                motorId === null ? "已释放全部手动通道" : undefined,
-              )
-            }
-            onCenterAll={() =>
-              run(async () => setRuntime(await centerAll()), "全部通道已回到中性位")
-            }
-            onApplyPose={(name) =>
-              run(async () => setRuntime(await applyPose(name)), `已应用姿态“${name}”`)
-            }
-          />
-        ) : page === "poses" ? (
-          <div className="page">
+      {!runtime ? (
+        <main className="loading">
+          <p className="muted">{status}</p>
+        </main>
+      ) : (
+        <FaceStage
+          channels={channels}
+          runtime={runtime}
+          region={page === "control" ? region : null}
+          hoverChannel={hoverChannel}
+          onSelectRegion={(key) => {
+            setRegion(key);
+            setPage("control");
+          }}
+        >
+          {page === "control" ? (
+            <PoseBar
+              runtime={runtime}
+              library={library}
+              onRelease={releaseChannel}
+              onCenterAll={() =>
+                run(async () => setRuntime(await centerAll()), "全部通道已回到中性位")
+              }
+              onApplyPose={(name) =>
+                run(async () => setRuntime(await applyPose(name)), `已应用姿态“${name}”`)
+              }
+            />
+          ) : null}
+        </FaceStage>
+      )}
+
+      {!runtime ? null : (
+        <main
+          className={`task-panel ${page}`}
+          aria-label={PAGES.find((p) => p.key === page)?.label}
+        >
+          {page === "control" ? (
+            <ControlPanel
+              channels={channels}
+              runtime={runtime}
+              lastFrame={lastFrame}
+              region={region}
+              onHoverChannel={setHoverChannel}
+              onSetTarget={(motorId, value) =>
+                run(async () => setRuntime(await setMotorTarget(motorId, value)))
+              }
+              onRelease={releaseChannel}
+            />
+          ) : page === "poses" ? (
             <LibraryPanel
               library={library}
               runtime={runtime}
@@ -235,9 +268,7 @@ function App() {
               }
               onStop={() => run(async () => setRuntime(await stopPlayback()), "已停止播放")}
             />
-          </div>
-        ) : page === "algorithm" ? (
-          <div className="page">
+          ) : page === "algorithm" ? (
             <AlgorithmPanel
               connected={connected}
               status={algorithm}
@@ -268,14 +299,14 @@ function App() {
                 }, "口令已复制")
               }
             />
-          </div>
-        ) : (
-          <div className="page">
-            <h2>{PAGES.find((item) => item.key === page)?.label}</h2>
-            <p className="muted">后续版本提供。</p>
-          </div>
-        )}
-      </main>
+          ) : (
+            <>
+              <h2>{PAGES.find((item) => item.key === page)?.label}</h2>
+              <p className="muted">后续版本提供。</p>
+            </>
+          )}
+        </main>
+      )}
     </div>
   );
 }

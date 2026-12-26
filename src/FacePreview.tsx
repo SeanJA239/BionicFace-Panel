@@ -704,10 +704,18 @@ function tiltRadiansFromDelta(rawDelta: number): number {
 type FacePreviewProps = {
   channels: MotorChannel[];
   applied: number[];
+  /** Channel whose anchor dot gets a ring, if it has one. */
+  highlight?: number | null;
 };
 
-export const FacePreview = memo(function FacePreview({ channels, applied }: FacePreviewProps) {
+export const FacePreview = memo(function FacePreview({
+  channels,
+  applied,
+  highlight,
+}: FacePreviewProps) {
   const pose = computeFacePose(channels, applied);
+  const highlighted =
+    highlight != null && DOT_CHANNELS.has(highlight) ? pose?.nodes[highlight] : undefined;
   if (!pose) {
     return <svg className="face-preview" viewBox={FACE_VIEW_BOX} aria-hidden="true" />;
   }
@@ -832,8 +840,18 @@ export const FacePreview = memo(function FacePreview({ channels, applied }: Face
           <circle key={channel} cx={x} cy={y} r={4.5} fill={GROUP_COLOR[channelGroup(channel)]} />
         );
       })}
+      {highlighted ? (
+        <circle
+          cx={highlighted[0]}
+          cy={highlighted[1]}
+          r={13}
+          fill="none"
+          stroke="var(--accent)"
+          strokeWidth={3}
+        />
+      ) : null}
 
-      <text x={12} y={VIEW_HEIGHT - 14} fill={HUD_TEXT} fontSize={15} fontFamily="monospace">
+      <text x={12} y={VIEW_HEIGHT - 14} fill={HUD_TEXT} fontSize={19}>
         {pose.depthReadout}
       </text>
 

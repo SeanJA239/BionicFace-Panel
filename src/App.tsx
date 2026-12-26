@@ -28,6 +28,7 @@ import {
   stopPlayback,
   type UdpControlFrame,
 } from "./tauri";
+import { INITIAL_VERIFY_STATE, VerifyPage, type VerifyState } from "./VerifyPage";
 
 const DEFAULT_ENDPOINT = "192.168.1.50:6000";
 const POLL_INTERVAL_MS = 100;
@@ -53,6 +54,7 @@ function App() {
   const [page, setPage] = useState<PageKey>("control");
   const [region, setRegion] = useState<RegionKey | null>(null);
   const [hoverChannel, setHoverChannel] = useState<number | null>(null);
+  const [verify, setVerify] = useState<VerifyState>(INITIAL_VERIFY_STATE);
   const [endpoint, setEndpoint] = useState(DEFAULT_ENDPOINT);
   const [channels, setChannels] = useState<MotorChannel[]>([]);
   const [runtime, setRuntime] = useState<RuntimeState | null>(null);
@@ -298,6 +300,17 @@ function App() {
                   setAlgorithm((current) => ({ ...current, token }));
                 }, "口令已复制")
               }
+            />
+          ) : page === "verify" ? (
+            <VerifyPage
+              channels={channels}
+              runtime={runtime}
+              lastFrame={lastFrame}
+              state={verify}
+              onChange={setVerify}
+              onRuntime={setRuntime}
+              onStatus={setStatus}
+              onHoverChannel={setHoverChannel}
             />
           ) : (
             <>

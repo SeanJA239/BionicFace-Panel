@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { ACTIVE_CHANNELS, CHANNEL_LABELS, REGIONS, regionChannels } from "./channels";
+import {
+  ACTIVE_CHANNELS,
+  CHANNEL_LABELS,
+  coupledTargets,
+  jawPair,
+  masterRange,
+  REGIONS,
+  regionChannels,
+} from "./channels";
 import {
   type MotorChannel,
   type RuntimeState,
@@ -31,15 +39,27 @@ const SETTLE_MS = 350;
 const channelKey = (id: number) => `ch${id}`;
 const EMPTY: Verdict = { status: null, note: "" };
 
-/** Logical targets for one jog: neutral, a small step each way, neutral. */
-function jogTargets(channel: MotorChannel, amplitude: number): number[] {
+/** Logical targets for one jog: neutral, a small step each way, neutral. A
+ * coupled jaw master steps within the range its follower can match. */
+function jogTargets(channels: MotorChannel[], id: number, amplitude: number): number[] {
+  const channel = channels[id];
+  const [min, max] = jawPair(channels, id)
+    ? masterRange(channels, id)
+    : [channel.minLogical, channel.maxLogical];
   const neutral = channel.neutralLogical;
-  const up = neutral + amplitude * (channel.maxLogical - neutral);
-  const down = neutral - amplitude * (neutral - channel.minLogical);
-  return [neutral, up, down, neutral].map((value) =>
-    Math.min(channel.maxLogical, Math.max(channel.minLogical, value)),
-  );
+  const up = neutral + amplitude * (max - neutral);
+  const down = neutral - amplitude * (neutral - min);
+  return [neutral, up, down, neutral].map((value) => Math.min(max, Math.max(min, value)));
 }
+
+/** Motors in a verification item: a coupled jaw pair counts as one item. */
+const itemMotors = (channels: MotorChannel[], id: number): number[] =>
+  jawPair(channels, id) ?? [id];
+
+const itemLabel = (channels: MotorChannel[], id: number) =>
+  itemMotors(channels, id)
+    .map((motor) => CHANNEL_LABELS[motor])
+    .join(" + ");
 
 type Props = {
   channels: MotorChannel[];
@@ -75,16 +95,22 @@ export function VerifyPage({
   const setStep = (step: number) => onChange((current) => ({ ...current, step }));
 
   const jog = async (id: number) => {
-    const channel = channels[id];
+    const motors = itemMotors(channels, id);
+    const label = itemLabel(channels, id);
     cancel.current = false;
     setJogging(id);
-    let previous = runtime.targetLogical[id];
+    const previous = new Map(motors.map((motor) => [motor, runtime.targetLogical[motor]]));
     try {
-      for (const target of jogTargets(channel, state.amplitude)) {
+      for (const target of jogTargets(channels, id, state.amplitude)) {
         if (cancel.current) break;
-        onRuntime(await setMotorTarget(id, target));
-        const wait = Math.abs(target - previous) / DEGREES_PER_MS + SETTLE_MS;
-        previous = target;
+        let largest = 0;
+        // A coupled pair gets both targets on every step.
+        for (const [motor, logical] of coupledTargets(channels, id, target)) {
+          onRuntime(await setMotorTarget(motor, logical));
+          largest = Math.max(largest, Math.abs(logical - (previous.get(motor) ?? logical)));
+          previous.set(motor, logical);
+        }
+        const wait = largest / DEGREES_PER_MS + SETTLE_MS;
         const until = Date.now() + wait;
         while (!cancel.current && Date.now() < until) {
           await new Promise((resolve) => setTimeout(resolve, 50));
@@ -94,13 +120,11 @@ export function VerifyPage({
       onStatus(String(error));
     } finally {
       try {
-        onRuntime(await setMotorTarget(id, channel.neutralLogical));
-        onRuntime(await releaseManual(id));
-        onStatus(
-          cancel.current
-            ? `已停止点动，${CHANNEL_LABELS[id]}已回中并释放`
-            : `${CHANNEL_LABELS[id]}点动完成`,
-        );
+        for (const motor of motors) {
+          onRuntime(await setMotorTarget(motor, channels[motor].neutralLogical));
+        }
+        for (const motor of motors) onRuntime(await releaseManual(motor));
+        onStatus(cancel.current ? `已停止点动，${label}已回中并释放` : `${label}点动完成`);
       } catch (error) {
         onStatus(String(error));
       }
@@ -116,14 +140,18 @@ export function VerifyPage({
     [],
   );
 
-  const keys = [...ACTIVE_CHANNELS.map(channelKey), WATCHDOG_KEY];
+  // Followers are verified together with their master.
+  const items = ACTIVE_CHANNELS.filter((id) => jawPair(channels, id)?.[1] !== id);
+  const keys = [...items.map(channelKey), WATCHDOG_KEY];
   const passed = keys.filter((key) => verdict(key).status === "pass").length;
   const failed = keys.filter((key) => verdict(key).status === "fail");
   const untested = keys.length - passed - failed.length;
   const describe = (key: string) => {
     if (key === WATCHDOG_KEY) return WATCHDOG_LABEL;
-    const id = Number(key.slice(2));
-    return `#${id} ${CHANNEL_LABELS[id]}（${channels[id]?.name}）`;
+    const motors = itemMotors(channels, Number(key.slice(2)));
+    const names = motors.map((motor) => channels[motor]?.name).join(" + ");
+    const paired = motors.length > 1 ? "，成对验证" : "";
+    return `#${motors.join("+#")} ${itemLabel(channels, motors[0])}（${names}${paired}）`;
   };
   const statusText = (value: Verdict) =>
     value.status === "pass" ? "正常" : value.status === "fail" ? "有问题" : "未测";
@@ -193,7 +221,7 @@ export function VerifyPage({
       {jogging !== null ? (
         <div className="jog-banner" role="status">
           <span>
-            正在点动 <strong>{CHANNEL_LABELS[jogging]}</strong>，看真机动作是否正确
+            正在点动 <strong>{itemLabel(channels, jogging)}</strong>，看真机动作是否正确
           </span>
           <button
             type="button"
@@ -294,8 +322,7 @@ export function VerifyPage({
               ))}
             </select>
             <small className="muted">
-              已测 {ACTIVE_CHANNELS.filter((id) => verdict(channelKey(id)).status).length} /{" "}
-              {ACTIVE_CHANNELS.length}
+              已测 {items.filter((id) => verdict(channelKey(id)).status).length} / {items.length}
             </small>
           </div>
           {!connected ? (
@@ -307,52 +334,61 @@ export function VerifyPage({
                 <tr key={region.key} className="group-row">
                   <th colSpan={4}>{region.name}</th>
                 </tr>,
-                ...regionChannels(region.rows).map((id) => {
-                  const channel = channels[id];
-                  const key = channelKey(id);
-                  if (!channel) return null;
-                  const [, up, down] = jogTargets(channel, state.amplitude);
-                  const reason = !connected
-                    ? "连接树莓派后才能点动"
-                    : !channel.enabled
-                      ? "该通道未启用"
-                      : jogging !== null
-                        ? "等当前点动结束"
-                        : `${down.toFixed(1)} ↔ ${up.toFixed(1)}`;
-                  return (
-                    <tr
-                      key={id}
-                      className={jogging === id ? "jogging" : undefined}
-                      onMouseEnter={() => onHoverChannel(id)}
-                      onMouseLeave={() => onHoverChannel(null)}
-                    >
-                      <td title={`#${id} ${channel.name}`}>
-                        {CHANNEL_LABELS[id]}
-                        <small className="muted"> #{id}</small>
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          disabled={!connected || !channel.enabled || jogging !== null}
-                          title={reason}
-                          onClick={() => void jog(id)}
+                ...regionChannels(region.rows)
+                  .filter((id) => items.includes(id))
+                  .map((id) => {
+                    const channel = channels[id];
+                    const key = channelKey(id);
+                    if (!channel) return null;
+                    const motors = itemMotors(channels, id);
+                    const [, up, down] = jogTargets(channels, id, state.amplitude);
+                    const reason = !connected
+                      ? "连接树莓派后才能点动"
+                      : !channel.enabled
+                        ? "该通道未启用"
+                        : jogging !== null
+                          ? "等当前点动结束"
+                          : `${down.toFixed(1)} ↔ ${up.toFixed(1)}`;
+                    return (
+                      <tr
+                        key={id}
+                        className={jogging === id ? "jogging" : undefined}
+                        onMouseEnter={() => onHoverChannel(id)}
+                        onMouseLeave={() => onHoverChannel(null)}
+                      >
+                        <td
+                          title={
+                            motors.length > 1
+                              ? `机械成对，一起点动、一起记录：${motors.map((motor) => `#${motor} ${channels[motor].name}`).join("、")}`
+                              : `#${id} ${channel.name}`
+                          }
                         >
-                          {jogging === id ? "点动中…" : "点动"}
-                        </button>
-                      </td>
-                      <td>{marks(key)}</td>
-                      <td>
-                        <input
-                          className="note"
-                          placeholder="备注"
-                          aria-label={`${CHANNEL_LABELS[id]}备注`}
-                          value={verdict(key).note}
-                          onChange={(event) => setVerdict(key, { note: event.target.value })}
-                        />
-                      </td>
-                    </tr>
-                  );
-                }),
+                          {itemLabel(channels, id)}
+                          <small className="muted"> #{motors.join("+")}</small>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            disabled={!connected || !channel.enabled || jogging !== null}
+                            title={reason}
+                            onClick={() => void jog(id)}
+                          >
+                            {jogging === id ? "点动中…" : "点动"}
+                          </button>
+                        </td>
+                        <td>{marks(key)}</td>
+                        <td>
+                          <input
+                            className="note"
+                            placeholder="备注"
+                            aria-label={`${itemLabel(channels, id)}备注`}
+                            value={verdict(key).note}
+                            onChange={(event) => setVerdict(key, { note: event.target.value })}
+                          />
+                        </td>
+                      </tr>
+                    );
+                  }),
               ])}
             </tbody>
           </table>

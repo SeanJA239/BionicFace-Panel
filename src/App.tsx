@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlgorithmPanel } from "./AlgorithmPanel";
 import { ControlPanel, PoseBar } from "./ControlPage";
-import type { RegionKey } from "./channels";
+import { coupledTargets, jawPair, type RegionKey } from "./channels";
 import { FaceStage } from "./FaceStage";
 import { LibraryPanel } from "./LibraryPanel";
 import {
@@ -152,11 +152,22 @@ function App() {
     setBusy(false);
   };
 
+  // Coupled jaw pairs move and release together (channels.ts FOLLOWERS).
   const releaseChannel = (motorId: number | null) =>
     run(
-      async () => setRuntime(await releaseManual(motorId)),
+      async () => {
+        const pair = motorId === null ? null : jawPair(channels, motorId);
+        for (const id of pair ?? [motorId]) setRuntime(await releaseManual(id));
+      },
       motorId === null ? "已释放全部手动通道" : undefined,
     );
+
+  const setTarget = (motorId: number, value: number) =>
+    run(async () => {
+      for (const [id, logical] of coupledTargets(channels, motorId, value)) {
+        setRuntime(await setMotorTarget(id, logical));
+      }
+    });
 
   return (
     <div className="shell">
@@ -249,9 +260,7 @@ function App() {
               lastFrame={lastFrame}
               region={region}
               onHoverChannel={setHoverChannel}
-              onSetTarget={(motorId, value) =>
-                run(async () => setRuntime(await setMotorTarget(motorId, value)))
-              }
+              onSetTarget={setTarget}
               onRelease={releaseChannel}
             />
           ) : page === "poses" ? (

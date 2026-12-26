@@ -1,5 +1,12 @@
 import { useEffect, useRef } from "react";
-import { CHANNEL_LABELS, REGIONS, type RegionKey } from "./channels";
+import {
+  CHANNEL_LABELS,
+  FOLLOWERS,
+  jawPair,
+  masterRange,
+  REGIONS,
+  type RegionKey,
+} from "./channels";
 import type { LibrarySummary, MotorChannel, RuntimeState, Source, UdpControlFrame } from "./tauri";
 
 const OWNER_LABEL: Record<Source, string> = {
@@ -73,7 +80,17 @@ export function ControlPanel({
     if (!channel) return null;
     const owner = runtime.owners[id];
     const logical = runtime.targetLogical[id];
+    const pair = jawPair(channels, id);
+    const follower = pair?.[1] === id;
+    const [min, max] =
+      pair && !follower ? masterRange(channels, id) : [channel.minLogical, channel.maxLogical];
+    const link = pair
+      ? follower
+        ? `跟随 #${pair[0]} ${CHANNEL_LABELS[pair[0]]}，不能单独拖动（${FOLLOWERS[id].inDegrees ? "角度等量反向" : "归一化等量反向"}）`
+        : `与 #${pair[1]} ${CHANNEL_LABELS[pair[1]]}机械成对：拖动时两只舵机一起动；为让对方不超限，可拖范围是 ${min.toFixed(1)}–${max.toFixed(1)}`
+      : null;
     const details = [
+      link ? `${link}。这是临时保护，以后由后端强制。` : null,
       `#${id} ${channel.name}`,
       `逻辑 ${logical.toFixed(1)} · 实际 ${runtime.currentApplied[id].toFixed(1)}`,
       `范围 ${channel.minLogical.toFixed(1)}–${channel.maxLogical.toFixed(1)} · 中性 ${channel.neutralLogical.toFixed(1)}`,
@@ -88,21 +105,24 @@ export function ControlPanel({
     return (
       // biome-ignore lint/a11y/noStaticElementInteractions: hover only mirrors the row on the face; the slider inside stays the control.
       <div
-        className={channel.enabled ? "slider" : "slider disabled"}
+        className={`slider${channel.enabled ? "" : " disabled"}${follower ? " follower" : ""}`}
         key={id}
         title={details}
         onMouseEnter={() => onHoverChannel(id)}
         onMouseLeave={() => onHoverChannel(null)}
       >
         <label htmlFor={`channel-${id}`}>{CHANNEL_LABELS[id] ?? channel.name}</label>
+        <span className="link" aria-hidden="true" title={link ?? undefined}>
+          {pair ? (follower ? "↳" : "⇄") : null}
+        </span>
         <input
           id={`channel-${id}`}
           type="range"
-          min={channel.minLogical}
-          max={channel.maxLogical}
+          min={min}
+          max={max}
           step={0.5}
           value={logical}
-          disabled={!channel.enabled}
+          disabled={!channel.enabled || follower}
           onChange={(event) => onSetTarget(id, Number(event.target.value))}
         />
         <span className="slider-value">{logical.toFixed(1)}</span>
@@ -129,6 +149,7 @@ export function ControlPanel({
         <span className="owner manual" /> 手动（点 × 释放）
         <span className="owner playback" /> 播放
         <span className="owner algorithm" /> 算法
+        <span className="link">⇄</span> 下颌成对联动
         <span className="muted">· 悬停查看原始名和数值</span>
       </p>
       {REGIONS.map((item) => (

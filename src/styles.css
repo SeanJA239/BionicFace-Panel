@@ -273,8 +273,8 @@ progress {
 
 .face-frame {
   position: relative;
-  width: min(100cqw, 100cqh * 900 / 720);
-  aspect-ratio: 900 / 720;
+  width: min(100cqw, 100cqh * var(--face-aspect));
+  aspect-ratio: var(--face-aspect);
 }
 
 .face-frame > svg {

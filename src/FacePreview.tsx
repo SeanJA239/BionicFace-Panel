@@ -26,8 +26,13 @@ import type { MotorChannel } from "./tauri";
 
 const VIEW_WIDTH = 900;
 const VIEW_HEIGHT = 720;
+// The drawing spans x 275..625 plus the side inset at the right edge; the
+// empty band on the left is cropped so the face renders larger.
+const VIEW_LEFT = 220;
 /** Coordinate space of the rendered face, for overlays drawn on top of it. */
-export const FACE_VIEW_BOX = `0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`;
+export const FACE_VIEW_BOX = `${VIEW_LEFT} 0 ${VIEW_WIDTH - VIEW_LEFT} ${VIEW_HEIGHT}`;
+/** Width / height of FACE_VIEW_BOX. */
+export const FACE_ASPECT = (VIEW_WIDTH - VIEW_LEFT) / VIEW_HEIGHT;
 const FACE_CENTER: readonly [number, number] = [450, 380];
 
 // The subject's-right servos are mounted mirrored relative to the left ones, so
@@ -851,7 +856,7 @@ export const FacePreview = memo(function FacePreview({
         />
       ) : null}
 
-      <text x={12} y={VIEW_HEIGHT - 14} fill={HUD_TEXT} fontSize={19}>
+      <text x={VIEW_LEFT + 12} y={VIEW_HEIGHT - 14} fill={HUD_TEXT} fontSize={16}>
         {pose.depthReadout}
       </text>
 

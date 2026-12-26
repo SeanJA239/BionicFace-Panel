@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { REGIONS, type RegionKey, regionChannels } from "./channels";
-import { FACE_VIEW_BOX, FacePreview } from "./FacePreview";
+import { FACE_ASPECT, FACE_VIEW_BOX, FacePreview } from "./FacePreview";
 import type { MotorChannel, RuntimeState } from "./tauri";
 
 type Props = {
@@ -51,7 +51,7 @@ export function FaceStage({
         </small>
       </div>
       <div className="face-area">
-        <div className="face-frame">
+        <div className="face-frame" style={{ "--face-aspect": FACE_ASPECT } as CSSProperties}>
           <FacePreview channels={channels} applied={faceValues} highlight={hoverChannel} />
           <svg className="face-hotspots" viewBox={FACE_VIEW_BOX} aria-label="面部区域">
             {REGIONS.map((item) => {

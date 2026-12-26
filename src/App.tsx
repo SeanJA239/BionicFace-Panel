@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlgorithmPanel } from "./AlgorithmPanel";
+import { ControlPage } from "./ControlPage";
 import { LibraryPanel } from "./LibraryPanel";
 import {
   type AlgorithmInputStatus,
@@ -36,28 +37,40 @@ const STOPPED_ALGORITHM: AlgorithmInputStatus = {
   lastError: null,
 };
 
+const PAGES = [
+  { key: "control", label: "控制" },
+  { key: "poses", label: "姿态与动作" },
+  { key: "algorithm", label: "算法接入" },
+  { key: "collect", label: "数据采集" },
+  { key: "verify", label: "硬件验证" },
+] as const;
+
+type PageKey = (typeof PAGES)[number]["key"];
+
 function App() {
+  const [page, setPage] = useState<PageKey>("control");
   const [endpoint, setEndpoint] = useState(DEFAULT_ENDPOINT);
   const [channels, setChannels] = useState<MotorChannel[]>([]);
   const [runtime, setRuntime] = useState<RuntimeState | null>(null);
   const [library, setLibrary] = useState<LibrarySummary | null>(null);
   const [lastFrame, setLastFrame] = useState<UdpControlFrame | null>(null);
   const [algorithm, setAlgorithm] = useState<AlgorithmInputStatus>(STOPPED_ALGORITHM);
-  const [status, setStatus] = useState("Loading config...");
+  const [status, setStatus] = useState("正在读取配置…");
+  const [busy, setBusy] = useState(false);
   const algorithmGeneration = useRef(0);
 
   /** Runs a backend call, reporting failures in the status line. */
   const run = useCallback(async (action: () => Promise<void>, done?: string) => {
     try {
       await action();
-      if (done) setStatus(done);
+      if (done !== undefined) setStatus(done);
     } catch (error) {
       setStatus(String(error));
     }
   }, []);
 
   const reloadLibrary = useCallback(
-    () => run(async () => setLibrary(await getLibrary()), "Library loaded"),
+    () => run(async () => setLibrary(await getLibrary()), "已重新读取姿态与动作文件"),
     [run],
   );
 
@@ -73,7 +86,7 @@ function App() {
       setAlgorithm(algorithmStatus);
       if (runtimeState.endpoint) setEndpoint(runtimeState.endpoint);
       setLibrary(await getLibrary());
-    }, "Config loaded");
+    }, "");
   }, [run]);
 
   const connected = Boolean(runtime?.endpoint);
@@ -110,241 +123,160 @@ function App() {
     };
   }, [connected]);
 
-  const handleConnect = () =>
-    run(async () => {
+  const handleConnect = async () => {
+    setBusy(true);
+    setStatus("正在连接…");
+    await run(async () => {
       algorithmGeneration.current += 1;
       await connectPi(endpoint);
       setRuntime(await getRuntimeState());
       setAlgorithm(await getAlgorithmInputStatus());
-    }, `Connected to ${endpoint}`);
+    }, "");
+    setBusy(false);
+  };
 
-  const handleDisconnect = () =>
-    run(async () => {
+  const handleDisconnect = async () => {
+    setBusy(true);
+    await run(async () => {
       algorithmGeneration.current += 1;
       await disconnectPi();
       setRuntime(await getRuntimeState());
       setAlgorithm(await getAlgorithmInputStatus());
-    }, "Disconnected");
-
-  const handleSliderChange = (motorId: number, value: number) =>
-    run(async () => setRuntime(await setMotorTarget(motorId, value)));
-
-  if (!runtime) {
-    return (
-      <main className="app-shell">
-        <p className="status-line muted">{status}</p>
-      </main>
-    );
-  }
+    }, "已断开");
+    setBusy(false);
+  };
 
   return (
-    <main className="app-shell">
-      <section className="hero-card">
-        <div>
-          <p className="eyebrow">BionicFace Calibration Console</p>
-          <h1>{channels.length}-channel direct motor control panel</h1>
-          <p className="lede">
-            Rust applies offset compensation, logical clamp and 100Hz interpolation, then sends UDP
-            JSON to the Raspberry Pi executor. Every connection is logged as its own session.
-          </p>
-        </div>
-        <div className="hero-actions">
-          <label className="endpoint-field">
-            <span>UDP Endpoint</span>
-            <input value={endpoint} onChange={(event) => setEndpoint(event.target.value)} />
-          </label>
-          <div className="button-row">
-            <button type="button" onClick={handleConnect}>
-              Connect
+    <div className="shell">
+      <nav className="sidebar" aria-label="主导航">
+        <div className="brand">BionicFace</div>
+        {PAGES.map((item) => (
+          <button
+            type="button"
+            key={item.key}
+            className="nav-item"
+            aria-current={page === item.key ? "page" : undefined}
+            onClick={() => setPage(item.key)}
+          >
+            {item.label}
+          </button>
+        ))}
+        <div className="grow" />
+        <div className="connection">
+          <div className="connection-state">
+            <span className={connected ? "dot on" : "dot"} />
+            {connected ? "已连接" : "未连接，仅预览"}
+          </div>
+          <input
+            value={endpoint}
+            aria-label="树莓派地址"
+            disabled={connected || busy}
+            onChange={(event) => setEndpoint(event.target.value)}
+          />
+          {connected ? (
+            <button type="button" disabled={busy} onClick={handleDisconnect}>
+              断开
             </button>
-            <button type="button" className="secondary" onClick={handleDisconnect}>
-              Disconnect
-            </button>
+          ) : (
             <button
               type="button"
-              className="secondary"
-              onClick={() =>
-                run(async () => setRuntime(await centerAll()), "All motor targets reset to neutral")
-              }
+              className="primary"
+              disabled={busy || !runtime}
+              onClick={handleConnect}
             >
-              Center All
+              连接
             </button>
-          </div>
-          <p className="status-line">{connected ? "Transport: connected" : "Transport: idle"}</p>
-          <p className="status-line muted">{status}</p>
+          )}
+          {status ? <p className="connection-status">{status}</p> : null}
         </div>
-      </section>
+      </nav>
 
-      <section className="workspace-grid single">
-        <article className="panel">
-          <div className="panel-header">
-            <div>
-              <p className="panel-kicker">Sliders</p>
-              <h2>Logical target input</h2>
-            </div>
-            <button
-              type="button"
-              className="secondary"
-              disabled={!runtime.owners.includes("manual")}
-              onClick={() =>
-                run(
-                  async () => setRuntime(await releaseManual(null)),
-                  "Released all manual overrides",
-                )
+      <main className="main">
+        {!runtime ? (
+          <div className="page">
+            <p className="muted">{status}</p>
+          </div>
+        ) : page === "control" ? (
+          <ControlPage
+            channels={channels}
+            runtime={runtime}
+            library={library}
+            lastFrame={lastFrame}
+            onSetTarget={(motorId, value) =>
+              run(async () => setRuntime(await setMotorTarget(motorId, value)))
+            }
+            onRelease={(motorId) =>
+              run(
+                async () => setRuntime(await releaseManual(motorId)),
+                motorId === null ? "已释放全部手动通道" : undefined,
+              )
+            }
+            onCenterAll={() =>
+              run(async () => setRuntime(await centerAll()), "全部通道已回到中性位")
+            }
+            onApplyPose={(name) =>
+              run(async () => setRuntime(await applyPose(name)), `已应用姿态“${name}”`)
+            }
+          />
+        ) : page === "poses" ? (
+          <div className="page">
+            <LibraryPanel
+              library={library}
+              runtime={runtime}
+              onReload={reloadLibrary}
+              onApplyPose={(name) =>
+                run(async () => setRuntime(await applyPose(name)), `已应用姿态“${name}”`)
               }
-            >
-              Release all manual
-            </button>
+              onSavePose={(name) =>
+                run(async () => setLibrary(await savePose(name)), `已保存姿态“${name.trim()}”`)
+              }
+              onPlay={(name) =>
+                run(async () => setRuntime(await playSequence(name)), `正在播放“${name}”`)
+              }
+              onStop={() => run(async () => setRuntime(await stopPlayback()), "已停止播放")}
+            />
           </div>
-          <p className="panel-note">
-            Moving a slider overrides that motor until released; a playing sequence keeps driving
-            the others. Disabled channels hold their neutral values.
-          </p>
-
-          <div className="slider-stack calibration-grid">
-            {channels.map((channel) => {
-              const logicalValue = runtime.targetLogical[channel.id];
-              const appliedValue = runtime.currentApplied[channel.id];
-              const owner = runtime.owners[channel.id];
-
-              return (
-                <label
-                  className={channel.enabled ? "slider-row dense" : "slider-row dense disabled"}
-                  key={channel.id}
-                >
-                  <div className="slider-meta">
-                    <strong>
-                      #{channel.id} {channel.name}
-                    </strong>
-                    <span>
-                      {channel.board === null
-                        ? "no output"
-                        : `board ${channel.board} / ch ${channel.channel}`}{" "}
-                      / offset {channel.offset.toFixed(1)}
-                    </span>
-                    {!channel.enabled ? (
-                      <span className="channel-badge">
-                        {channel.board === null ? "retired" : "disabled"}
-                      </span>
-                    ) : null}
-                    {owner ? (
-                      <span className={`owner-badge ${owner}`}>
-                        {owner}
-                        {owner === "manual" ? (
-                          <button
-                            type="button"
-                            className="release"
-                            title="Release manual override"
-                            onClick={(event) => {
-                              event.preventDefault();
-                              run(async () => setRuntime(await releaseManual(channel.id)));
-                            }}
-                          >
-                            ×
-                          </button>
-                        ) : null}
-                      </span>
-                    ) : null}
-                  </div>
-                  <input
-                    type="range"
-                    min={channel.minLogical}
-                    max={channel.maxLogical}
-                    step={0.5}
-                    value={logicalValue}
-                    disabled={!channel.enabled}
-                    onChange={(event) => handleSliderChange(channel.id, Number(event.target.value))}
-                  />
-                  <div className="value-pair">
-                    <span>L {logicalValue.toFixed(1)}</span>
-                    <span>A {appliedValue.toFixed(1)}</span>
-                  </div>
-                </label>
-              );
-            })}
+        ) : page === "algorithm" ? (
+          <div className="page algorithm-page">
+            <AlgorithmPanel
+              connected={connected}
+              status={algorithm}
+              onStart={(lan, port) =>
+                run(async () => {
+                  algorithmGeneration.current += 1;
+                  setAlgorithm(await startAlgorithmInput(lan, port));
+                }, "算法接入已启动")
+              }
+              onStop={() =>
+                run(async () => {
+                  algorithmGeneration.current += 1;
+                  await stopAlgorithmInput();
+                  setAlgorithm(await getAlgorithmInputStatus());
+                }, "算法接入已停止")
+              }
+              onRevealToken={async () => {
+                const token = await getAlgorithmInputToken();
+                setAlgorithm((current) => ({ ...current, token }));
+                return token;
+              }}
+              onCopyToken={() =>
+                run(async () => {
+                  const token = algorithm.token ?? (await getAlgorithmInputToken());
+                  if (!token) throw new Error("Algorithm input is not running");
+                  await navigator.clipboard.writeText(token);
+                  setAlgorithm((current) => ({ ...current, token }));
+                }, "口令已复制")
+              }
+            />
           </div>
-        </article>
-
-        <LibraryPanel
-          library={library}
-          runtime={runtime}
-          onReload={reloadLibrary}
-          onApplyPose={(name) =>
-            run(async () => setRuntime(await applyPose(name)), `Applied pose ${name}`)
-          }
-          onSavePose={(name) =>
-            run(async () => setLibrary(await savePose(name)), `Saved pose ${name.trim()}`)
-          }
-          onPlay={(name) =>
-            run(async () => setRuntime(await playSequence(name)), `Playing ${name}`)
-          }
-          onStop={() => run(async () => setRuntime(await stopPlayback()), "Playback stopped")}
-        />
-
-        <AlgorithmPanel
-          connected={connected}
-          status={algorithm}
-          onStart={(lan, port) =>
-            run(async () => {
-              algorithmGeneration.current += 1;
-              setAlgorithm(await startAlgorithmInput(lan, port));
-            }, "Algorithm input started")
-          }
-          onStop={() =>
-            run(async () => {
-              algorithmGeneration.current += 1;
-              await stopAlgorithmInput();
-              setAlgorithm(await getAlgorithmInputStatus());
-            }, "Algorithm input stopped")
-          }
-          onRevealToken={async () => {
-            const token = await getAlgorithmInputToken();
-            setAlgorithm((current) => ({ ...current, token }));
-            return token;
-          }}
-          onCopyToken={() =>
-            run(async () => {
-              const token = algorithm.token ?? (await getAlgorithmInputToken());
-              if (!token) throw new Error("Algorithm input is not running");
-              await navigator.clipboard.writeText(token);
-              setAlgorithm((current) => ({ ...current, token }));
-            }, "Token copied")
-          }
-        />
-
-        <article className="panel">
-          <div className="panel-header">
-            <div>
-              <p className="panel-kicker">Runtime</p>
-              <h2>Transport and frame monitor</h2>
-            </div>
+        ) : (
+          <div className="page">
+            <h2>{PAGES.find((item) => item.key === page)?.label}</h2>
+            <p className="muted">后续版本提供。</p>
           </div>
-
-          <div className="runtime-grid">
-            <div className="readout-chip">
-              <span>Heartbeat</span>
-              <strong>{runtime.heartbeatHz} Hz</strong>
-            </div>
-            <div className="readout-chip">
-              <span>Disabled</span>
-              <strong>{runtime.disabledMotorIds.join(", ") || "None"}</strong>
-            </div>
-            <div className="readout-chip">
-              <span>Endpoint</span>
-              <strong>{runtime.endpoint ?? "Not set"}</strong>
-            </div>
-            <div className="readout-chip" title={runtime.session?.dir}>
-              <span>Log session</span>
-              <strong>{runtime.session?.id ?? "None"}</strong>
-            </div>
-          </div>
-
-          <pre className="frame-dump">
-            {lastFrame ? JSON.stringify(lastFrame, null, 2) : "No frame captured yet."}
-          </pre>
-        </article>
-      </section>
-    </main>
+        )}
+      </main>
+    </div>
   );
 }
 

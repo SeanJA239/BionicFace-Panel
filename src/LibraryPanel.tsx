@@ -22,79 +22,110 @@ export function LibraryPanel({
 }: Props) {
   const [poseName, setPoseName] = useState("");
   const { playback } = runtime;
+  const connected = Boolean(runtime.endpoint);
 
   return (
-    <article className="panel">
-      <div className="panel-header">
-        <div>
-          <p className="panel-kicker">Library</p>
-          <h2>Poses and sequences</h2>
-        </div>
-        <button type="button" className="secondary" onClick={onReload}>
-          Reload files
+    <>
+      <div className="page-header">
+        <h2>姿态与动作</h2>
+        <button type="button" onClick={onReload}>
+          重新读取文件
         </button>
       </div>
-
-      <p className="panel-note">
-        Poses live in <code>config/poses.toml</code>, sequences in{" "}
-        <code>config/sequences.toml</code>. Applying a pose or Center All stops playback; playing a
-        sequence takes its motors back from slider overrides.
+      <p className="muted">
+        姿态是一帧静态表情，动作是按时间播放的关键帧序列。应用姿态或全部回中会停止播放；播放动作会接管它用到的通道，包括手动拖过的通道。
       </p>
 
-      <div className="library-row">
+      {playback ? (
+        <div className="playback">
+          <span>
+            正在播放“{playback.sequence}” {playback.elapsedS.toFixed(1)} /{" "}
+            {playback.durationS.toFixed(1)} 秒
+          </span>
+          <progress value={playback.elapsedS} max={playback.durationS} />
+          <button type="button" onClick={onStop}>
+            停止
+          </button>
+        </div>
+      ) : null}
+
+      <table className="library-table">
+        <thead>
+          <tr>
+            <th>名称</th>
+            <th>类型</th>
+            <th>时长</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {library?.poses.map((name) => (
+            <tr key={`pose-${name}`}>
+              <td>{name}</td>
+              <td className="muted">姿态</td>
+              <td className="muted">—</td>
+              <td>
+                <button type="button" onClick={() => onApplyPose(name)}>
+                  应用
+                </button>
+              </td>
+            </tr>
+          ))}
+          {library?.sequences.map((sequence) => (
+            <tr key={`sequence-${sequence.name}`}>
+              <td>{sequence.name}</td>
+              <td className="muted">动作</td>
+              <td className="muted">
+                {sequence.durationS.toFixed(1)} 秒 × {sequence.repeat}
+              </td>
+              <td>
+                <button
+                  type="button"
+                  className={playback?.sequence === sequence.name ? "primary" : undefined}
+                  disabled={!connected}
+                  title={connected ? undefined : "连接树莓派后才能播放"}
+                  onClick={() => onPlay(sequence.name)}
+                >
+                  播放
+                </button>
+              </td>
+            </tr>
+          ))}
+          {library && library.poses.length + library.sequences.length === 0 ? (
+            <tr>
+              <td colSpan={4} className="muted">
+                还没有姿态或动作。
+              </td>
+            </tr>
+          ) : null}
+        </tbody>
+      </table>
+      {!connected && library?.sequences.length ? (
+        <p className="muted">连接树莓派后才能播放动作。</p>
+      ) : null}
+
+      <div className="save-pose">
         <input
-          placeholder="pose name"
+          placeholder="新姿态名称"
+          aria-label="新姿态名称"
           value={poseName}
           onChange={(event) => setPoseName(event.target.value)}
         />
         <button
           type="button"
+          className="primary"
           disabled={!poseName.trim()}
           onClick={() => {
             onSavePose(poseName);
             setPoseName("");
           }}
         >
-          Save current pose
+          把当前脸存为姿态
         </button>
       </div>
-
-      <div className="library-list">
-        {library?.poses.map((name) => (
-          <button type="button" className="secondary" key={name} onClick={() => onApplyPose(name)}>
-            {name}
-          </button>
-        ))}
-      </div>
-
-      <div className="library-list">
-        {library?.sequences.map((sequence) => (
-          <button
-            type="button"
-            className={playback?.sequence === sequence.name ? "" : "secondary"}
-            key={sequence.name}
-            disabled={!runtime.endpoint}
-            onClick={() => onPlay(sequence.name)}
-          >
-            ▶ {sequence.name} ({sequence.durationS.toFixed(1)}s × {sequence.repeat})
-          </button>
-        ))}
-        {library?.sequences.length === 0 ? (
-          <span className="panel-note">No sequences defined.</span>
-        ) : null}
-      </div>
-
-      {playback ? (
-        <div className="library-row">
-          <progress value={playback.elapsedS} max={playback.durationS} />
-          <span>
-            {playback.sequence} {playback.elapsedS.toFixed(1)} / {playback.durationS.toFixed(1)}s
-          </span>
-          <button type="button" className="secondary" onClick={onStop}>
-            Stop
-          </button>
-        </div>
-      ) : null}
-    </article>
+      <p className="muted small">
+        姿态保存在 <code>config/poses.toml</code>，动作在 <code>config/sequences.toml</code>。
+      </p>
+    </>
   );
 }

@@ -191,12 +191,19 @@ class FaceClient:
 
     def send_targets(self, values: Mapping[str, float]) -> int:
         """Sends one complete snapshot and returns its acknowledged sequence."""
+        return self._snapshot("targets", values)
+
+    def send_angles(self, values: Mapping[str, float]) -> int:
+        """Send calibrated output setpoints, including each motor's offset."""
+        return self._snapshot("angles", values)
+
+    def _snapshot(self, kind: str, values: Mapping[str, float]) -> int:
         with self._lock:
             self._sequence += 1
             sequence = self._sequence
             self._send(
                 {
-                    "type": "targets",
+                    "type": kind,
                     "sequence": sequence,
                     "values": {name: float(value) for name, value in values.items()},
                 }

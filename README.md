@@ -2,6 +2,8 @@
 
 Start with the [hardware handoff](docs/hardware.md) for a local dry run, a read-only Pi check, direct servo commands over WebSocket and the first camera session. On a Linux, WSL or Mac host with Rust and the tools environment, run `.venv/bin/python scripts/check_stack.py` without connecting hardware.
 
+For [experimental KDTalker playback](docs/hardware.md#6-retarget-a-kdtalker-clip), first run `.venv/bin/python tools/kdtalker.py portrait.mp4 --out features.jsonl` with the FaceLandmarker model installed. Motion requires a measured robot sweep and explicit `--send`.
+
 用于仿生人脸前期硬件标定与数据采集的桌面控制台。
 
 当前架构不是“AI 直接控制表情”，而是一个面向实验阶段的 33 通道可视化控制系统：

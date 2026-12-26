@@ -77,9 +77,11 @@ def test_handshake_targets_and_server_errors(monkeypatch: pytest.MonkeyPatch) ->
         assert (rejected.value.code, rejected.value.fatal) == ("invalid_target", False)
         # A rejected snapshot still consumed its sequence, so the next is 3.
         assert face.send_targets({}) == 3
+        assert face.send_angles({"jaw_left": 35.0}) == 4
 
     assert seen[0] == {"type": "hello", "protocolVersion": 1, "clientId": "t", "token": "from-env"}
-    assert [m["sequence"] for m in seen[1:]] == [1, 2, 3]
+    assert [m["sequence"] for m in seen[1:]] == [1, 2, 3, 4]
+    assert seen[-1] == {"type": "angles", "sequence": 4, "values": {"jaw_left": 35.0}}
 
 
 def test_fatal_handshake_error_raises() -> None:

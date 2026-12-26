@@ -80,3 +80,27 @@ Use the directory printed by the collector. Replace `SESSION` below with its act
 Read `analysis.md` and inspect the photos. Check missing faces, dropped samples and neutral drift before growing the dataset. `settled` compares the host's logged output and owner with the requested pose. It cannot detect an unplugged servo. Facial sweeps produce regional and blendshape CSVs. Neck sweeps produce `neck_response.csv` with signed camera-axis rotation-vector components, total head rotation and return error. Blank return error means the next valid adjacent neutral was unavailable. The report gives the spread of repeated rotation magnitudes. A moving camera invalidates this comparison. Never use human stand-ins or unlocked-camera runs as robot training data.
 
 Keep `dataset/SESSION` together with the matching `logs/<log_session>` from `manifest.json`, the Git revision and observations about wiring, skin and lighting. If a run stops early, preserve it separately and start a fresh session after fixing the cause.
+
+## 6. Retarget a KDTalker clip
+
+[KDTalker](https://github.com/chaolongy/KDTalker/tree/f78bf4c9c48d5ee639f45249be86977f7ef5a8dd) renders 25 fps portraits. Its 21 learned keypoints have no defined servo correspondence. This experimental bridge measures the rendered face with the same FaceLandmarker used during collection. It operates offline, records head transforms for inspection and sends facial angles only. It does not play audio, synchronize speech or control the neck. If your model already emits calibrated angles, use section 4 directly.
+
+**Already have an MP4?** Skip the GPU setup. Otherwise follow the upstream research license (CC BY-NC 4.0), CUDA, checkpoint and FFmpeg instructions in a separate Python 3.9 environment. Use your own portrait and speech. In a fresh KDTalker checkout beside `BionicFace-Panel`, run the following. The included patch changes CLI parsing, padding for short clips and video export. It keeps input audio separate from temporary files. Choose a fresh output path.
+
+```bash
+git switch --detach f78bf4c9c48d5ee639f45249be86977f7ef5a8dd
+git apply --check ../BionicFace-Panel/docs/kdtalker-inference.patch
+git apply ../BionicFace-Panel/docs/kdtalker-inference.patch
+python inference.py -source_image portrait.png -driven_audio speech.wav -output results/portrait.mp4
+```
+
+Copy `portrait.mp4` to the Panel root. Use the Panel tools environment and model from sections 1 and 5. Start with a short, constant-frame-rate clip showing a single face. Inspect it to pick a neutral reference frame (zero-based, default 0). Each run needs a new output filename.
+
+```bash
+.venv/bin/python tools/kdtalker.py portrait.mp4 --out features.jsonl
+.venv/bin/python tools/kdtalker.py portrait.mp4 --sweep dataset/SESSION --reference 0 --gain 0.1 --out trial.jsonl
+```
+
+The first command only extracts timestamps, blendshapes and head transforms. The second fits each change from the reference to a weighted mix of measured poses and neutral, suppressing responses within neutral noise. It needs a locked robot facial sweep with at least five usable neutral frames and adjacent neutral/excursion pairs. A brow-only sweep can only drive a brow. For speech, collect verified lip channels and add the jaw only after checking coupling. Missing faces block fitting. Check `independent_normalized` in `trial.jsonl` for direction, jitter and saturation. Gain scales the fitted travel (default 0.25). Human blendshape scores may be unreliable on silicone. Verify the result visually before expanding the range.
+
+Only after commissioning, start the host and set its token as in section 3. Repeat the second command with `--out playback.jsonl` in place of `--out trial.jsonl` and append `--send`. The bridge checks the calibration hash, expands jaw followers and uses `FaceClient.send_angles` to send final setpoints at clip speed. Normal completion requests neutral and releases control. A rejected command, timing failure or interruption stops the stream and can leave the last target active. Keep the operator at the power switch. Compare `logs/*/frames.jsonl` with the video and observe the mechanism before trusting the mapping.

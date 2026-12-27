@@ -315,3 +315,29 @@ board = 1
 channel = 14
 limits = [160, 200]
 neutral = 193
+
+# Mechanically paired servos. The host never commands a follower on its own:
+# every source (sliders, poses, sequences, algorithm input) drives the master,
+# the follower is derived from it on every frame, and the master is limited to
+# the range the follower can match. Pairs are only coupled while both motors
+# are enabled. Modes:
+#   mirror_normalized: follower normalized = -(master normalized), each side of
+#                      neutral scaled by that servo's own travel
+#   mirror_degrees:    follower moves the same applied degrees from neutral as
+#                      the master, in the opposite direction
+# UNVERIFIED on hardware: both rules are inferred from older code, not measured.
+# jaw_left/jaw_right_lower repeats main's jawCoupling (27 = -26, normalized);
+# jaw_left_upper/jaw_right_upper repeats main's laugh action, which moved the
+# two by equal and opposite degrees. tools/sampling.py FOLLOWERS uses the same
+# rules. With the limits above, jaw_left_upper has only 7 degrees above its
+# neutral, so jaw_right_upper is limited to 198..220.
+
+[[couplings]]
+follower = "jaw_left"
+master = "jaw_right_lower"
+mode = "mirror_normalized"
+
+[[couplings]]
+follower = "jaw_left_upper"
+master = "jaw_right_upper"
+mode = "mirror_degrees"

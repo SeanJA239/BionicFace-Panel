@@ -407,6 +407,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn panel_channels_carry_couplings_without_changing_other_fields() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let config = face_control::load_config(&root.join("config/face.toml")).unwrap();
+        let logs = tempfile::tempdir().unwrap();
+        let service = ControlService::new(config, root.join("config"), logs.path().into()).unwrap();
+        let channels = serde_json::to_value(panel_channels(&service)).unwrap();
+
+        assert_eq!(channels[0]["name"], "eyebrow_right_inner");
+        assert!(channels[0].get("coupling").is_none());
+        assert_eq!(channels[27]["coupling"]["role"], "follower");
+        assert_eq!(channels[27]["coupling"]["partner"], 26);
+        assert_eq!(channels[27]["coupling"]["mode"], "mirror_normalized");
+        assert_eq!(channels[25]["coupling"]["role"], "master");
+        assert_eq!(channels[25]["coupling"]["masterMinLogical"], 198.0);
+        assert_eq!(channels[25]["coupling"]["masterMaxLogical"], 220.0);
+        assert_eq!(channels[32]["minLogical"], 160.0);
+    }
+
     #[tokio::test]
     async fn host_shutdown_stops_algorithm_input_and_sends_bye() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

@@ -479,6 +479,18 @@ pub(crate) mod tests {
     #[test]
     fn repo_config_is_valid() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/face.toml");
-        load(&path).unwrap();
+        let config = load(&path).unwrap();
+        let pairs: Vec<_> = config
+            .couplings
+            .iter()
+            .map(|c| (c.master, c.follower, c.mode))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                (26, 27, CouplingMode::MirrorNormalized),
+                (25, 32, CouplingMode::MirrorDegrees)
+            ]
+        );
     }
 }

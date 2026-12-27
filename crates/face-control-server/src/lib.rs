@@ -793,6 +793,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn coupled_followers_must_match_their_master() {
+        let (control, _temp) = service();
+        let handle = start(Arc::clone(&control), ServerConfig::default())
+            .await
+            .unwrap();
+        let mut client = connect(&handle).await;
+        hello(&mut client, handle.token()).await;
+
+        // jaw_left follows jaw_right_lower: 255 deg on the master implies 159.
+        for values in [
+            json!({"jaw_right_lower": 255.0, "jaw_left": 152.0}),
+            json!({"jaw_left": 159.0}),
+        ] {
+            send(
+                &mut client,
+                json!({"type":"angles","sequence":1,"values":values}),
+            )
+            .await;
+            let reply = receive(&mut client).await;
+            assert_eq!(reply["code"], "invalid_target");
+            assert!(
+                reply["message"].as_str().unwrap().contains("jaw_left"),
+                "{reply}"
+            );
+            assert_eq!(control.runtime_state().owners[27], None);
+        }
+
+        send(
+            &mut client,
+            json!({"type":"angles","sequence":1,"values":{"jaw_right_lower": 255.0, "jaw_left": 159.0}}),
+        )
+        .await;
+        assert_eq!(receive(&mut client).await["sequence"], 1);
+        let state = control.runtime_state();
+        assert_eq!(state.owners[27], Some(Source::Algorithm));
+        assert_eq!(state.target_applied[27], 159.0);
+        handle.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn valid_targets_refresh_timeout_but_invalid_targets_do_not() {
         let (control, _temp) = service();
         let handle = start(

@@ -15,6 +15,19 @@ export type MotorChannel = {
   neutralApplied: number;
   neutralLogical: number;
   enabled: boolean;
+  /** Set when the motor is in an active coupling (both motors enabled). */
+  coupling?: ChannelCoupling;
+};
+
+/** How a channel takes part in a [[couplings]] pair from face.toml. A follower
+ * is derived from its master and cannot be commanded on its own. */
+export type ChannelCoupling = {
+  role: "master" | "follower";
+  partner: number;
+  mode: "mirror_normalized" | "mirror_degrees";
+  /** Master logical range the follower can match. */
+  masterMinLogical: number;
+  masterMaxLogical: number;
 };
 
 export type TransportStatus = {

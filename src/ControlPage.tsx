@@ -1,12 +1,5 @@
 import { useEffect, useRef } from "react";
-import {
-  CHANNEL_LABELS,
-  FOLLOWERS,
-  jawPair,
-  masterRange,
-  REGIONS,
-  type RegionKey,
-} from "./channels";
+import { CHANNEL_LABELS, jawPair, masterRange, REGIONS, type RegionKey } from "./channels";
 import type { LibrarySummary, MotorChannel, RuntimeState, Source, UdpControlFrame } from "./tauri";
 
 const OWNER_LABEL: Record<Source, string> = {
@@ -86,11 +79,11 @@ export function ControlPanel({
       pair && !follower ? masterRange(channels, id) : [channel.minLogical, channel.maxLogical];
     const link = pair
       ? follower
-        ? `跟随 #${pair[0]} ${CHANNEL_LABELS[pair[0]]}，不能单独拖动（${FOLLOWERS[id].inDegrees ? "角度等量反向" : "归一化等量反向"}）`
+        ? `跟随 #${pair[0]} ${CHANNEL_LABELS[pair[0]]}，不能单独拖动（${channel.coupling?.mode === "mirror_degrees" ? "角度等量反向" : "归一化等量反向"}）`
         : `与 #${pair[1]} ${CHANNEL_LABELS[pair[1]]}机械成对：拖动时两只舵机一起动；为让对方不超限，可拖范围是 ${min.toFixed(1)}–${max.toFixed(1)}`
       : null;
     const details = [
-      link ? `${link}。这是临时保护，以后由后端强制。` : null,
+      link ? `${link}。规则来自标定文件 face.toml。` : null,
       `#${id} ${channel.name}`,
       `逻辑 ${logical.toFixed(1)} · 实际 ${runtime.currentApplied[id].toFixed(1)}`,
       `范围 ${channel.minLogical.toFixed(1)}–${channel.maxLogical.toFixed(1)} · 中性 ${channel.neutralLogical.toFixed(1)}`,

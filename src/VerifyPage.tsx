@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   ACTIVE_CHANNELS,
   CHANNEL_LABELS,
-  coupledTargets,
   jawPair,
   masterRange,
   REGIONS,
@@ -103,10 +102,12 @@ export function VerifyPage({
     try {
       for (const target of jogTargets(channels, id, state.amplitude)) {
         if (cancel.current) break;
+        // Only the master is commanded; the backend derives the follower.
+        const next = await setMotorTarget(id, target);
+        onRuntime(next);
         let largest = 0;
-        // A coupled pair gets both targets on every step.
-        for (const [motor, logical] of coupledTargets(channels, id, target)) {
-          onRuntime(await setMotorTarget(motor, logical));
+        for (const motor of motors) {
+          const logical = next.targetLogical[motor];
           largest = Math.max(largest, Math.abs(logical - (previous.get(motor) ?? logical)));
           previous.set(motor, logical);
         }
@@ -120,10 +121,10 @@ export function VerifyPage({
       onStatus(String(error));
     } finally {
       try {
-        for (const motor of motors) {
-          onRuntime(await setMotorTarget(motor, channels[motor].neutralLogical));
-        }
-        for (const motor of motors) onRuntime(await releaseManual(motor));
+        // Neutral on the master puts the follower at its neutral too, and
+        // releasing the master releases the pair.
+        onRuntime(await setMotorTarget(id, channels[id].neutralLogical));
+        onRuntime(await releaseManual(id));
         onStatus(cancel.current ? `已停止点动，${label}已回中并释放` : `${label}点动完成`);
       } catch (error) {
         onStatus(String(error));

@@ -7,6 +7,8 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::coupling::{Coupling, CouplingMode};
+
 pub const MOTOR_COUNT: usize = 33;
 
 #[derive(Debug, Clone, Serialize)]
@@ -72,6 +74,9 @@ impl MotorChannel {
 pub struct FaceConfig {
     /// Indexed by motor id.
     pub channels: Vec<MotorChannel>,
+    /// Couplings whose motors are both enabled; declared ones with a disabled
+    /// motor are validated but leave both motors independent.
+    pub couplings: Vec<Coupling>,
     /// SHA-256 of the file bytes; the Pi reports the same hash in its handshake.
     pub sha256: String,
     /// The file as loaded, snapshotted into every log session.
@@ -94,6 +99,16 @@ struct RawConfig {
     )]
     watchdog_timeout_s: f32,
     motors: Vec<RawMotor>,
+    #[serde(default)]
+    couplings: Vec<RawCoupling>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCoupling {
+    follower: String,
+    master: String,
+    mode: CouplingMode,
 }
 
 #[derive(Deserialize)]
@@ -122,15 +137,17 @@ pub fn load(path: &Path) -> Result<FaceConfig> {
         .collect();
     let text = String::from_utf8(raw)
         .with_context(|| format!("config {} is not UTF-8", path.display()))?;
-    let channels = parse(&text).with_context(|| format!("invalid config {}", path.display()))?;
+    let (channels, couplings) =
+        parse(&text).with_context(|| format!("invalid config {}", path.display()))?;
     Ok(FaceConfig {
         channels,
+        couplings,
         sha256,
         text,
     })
 }
 
-fn parse(text: &str) -> Result<Vec<MotorChannel>> {
+fn parse(text: &str) -> Result<(Vec<MotorChannel>, Vec<Coupling>)> {
     let config: RawConfig = toml::from_str(text)?;
     ensure!(
         config.motors.len() == MOTOR_COUNT,
@@ -210,7 +227,39 @@ fn parse(text: &str) -> Result<Vec<MotorChannel>> {
     }
 
     // MOTOR_COUNT unique in-range ids fill every slot, so this cannot fail.
-    Ok(slots.into_iter().map(Option::unwrap).collect())
+    let channels: Vec<MotorChannel> = slots.into_iter().map(Option::unwrap).collect();
+    let couplings = parse_couplings(&channels, config.couplings)?;
+    Ok((channels, couplings))
+}
+
+fn parse_couplings(channels: &[MotorChannel], raw: Vec<RawCoupling>) -> Result<Vec<Coupling>> {
+    let id_of = |name: &str| {
+        channels
+            .iter()
+            .position(|channel| channel.name == name)
+            .with_context(|| format!("coupling names unknown motor {name:?}"))
+    };
+    let mut coupled = HashSet::new();
+    let mut couplings = Vec::new();
+    for coupling in raw {
+        let (master, follower) = (id_of(&coupling.master)?, id_of(&coupling.follower)?);
+        ensure!(
+            master != follower,
+            "motor {:?} cannot follow itself",
+            coupling.master
+        );
+        for id in [master, follower] {
+            ensure!(
+                coupled.insert(id),
+                "motor {:?} appears in more than one coupling",
+                channels[id].name
+            );
+        }
+        if channels[master].enabled && channels[follower].enabled {
+            couplings.push(Coupling::new(channels, master, follower, coupling.mode));
+        }
+    }
+    Ok(couplings)
 }
 
 #[cfg(test)]
@@ -307,7 +356,7 @@ pub(crate) mod tests {
             8 => format!("{}\noffset = 5\nneutral = 110", valid(id)),
             _ => valid(id),
         });
-        let channels = parse(&text).unwrap();
+        let (channels, _) = parse(&text).unwrap();
         let ch = &channels[7];
         assert_eq!((ch.min_logical, ch.max_logical), (50.0, 110.0));
         assert_eq!((ch.neutral_applied, ch.neutral_logical), (90.0, 80.0));
@@ -324,7 +373,7 @@ pub(crate) mod tests {
     #[test]
     fn retired_motor_frees_its_output_and_stays_disabled() {
         // Motor 5 is retired and motor 21 takes over its old output (board 0, ch 5).
-        let channels = parse(&toml_with(|id| match id {
+        let (channels, _) = parse(&toml_with(|id| match id {
             5 => "id = 5\nlimits = [60, 120]".into(),
             21 => "id = 21\nboard = 0\nchannel = 5\nlimits = [60, 120]".into(),
             _ => valid(id),
@@ -388,6 +437,43 @@ pub(crate) mod tests {
         assert!(parse(&whitespace).is_err());
         let duplicate = valid.replacen("name = \"m5\"", "name = \"m4\"", 1);
         assert!(parse(&duplicate).is_err());
+    }
+
+    fn coupling(follower: &str, master: &str, mode: &str) -> String {
+        format!(
+            "[[couplings]]\nfollower = \"{follower}\"\nmaster = \"{master}\"\nmode = \"{mode}\"\n"
+        )
+    }
+
+    #[test]
+    fn couplings_resolve_names_and_skip_disabled_motors() {
+        let text = toml_with(|id| match id {
+            9 => format!("{}\nenabled = false", valid(id)),
+            _ => valid(id),
+        }) + &coupling("m2", "m1", "mirror_degrees")
+            + &coupling("m9", "m8", "mirror_normalized");
+        let (_, couplings) = parse(&text).unwrap();
+        assert_eq!(
+            couplings.len(),
+            1,
+            "m9 is disabled, so m8/m9 stay independent"
+        );
+        assert_eq!((couplings[0].master, couplings[0].follower), (1, 2));
+        assert_eq!(couplings[0].mode, CouplingMode::MirrorDegrees);
+    }
+
+    #[test]
+    fn couplings_reject_unknown_self_repeated_or_chained_motors() {
+        for extra in [
+            coupling("nope", "m1", "mirror_degrees"),
+            coupling("m1", "m1", "mirror_degrees"),
+            coupling("m2", "m1", "sideways"),
+            coupling("m2", "m1", "mirror_degrees") + &coupling("m3", "m1", "mirror_degrees"),
+            coupling("m2", "m1", "mirror_degrees") + &coupling("m3", "m2", "mirror_degrees"),
+            coupling("m2", "m1", "mirror_degrees").replace("mode", "ratio = 1\nmode"),
+        ] {
+            assert!(parse(&(toml_with(valid) + &extra)).is_err(), "{extra}");
+        }
     }
 
     #[test]

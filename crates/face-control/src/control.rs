@@ -1,5 +1,9 @@
 //! Control loop: source claims -> arbitrated logical targets -> rate-limited
 //! interpolation -> UDP frames at 100 Hz.
+//!
+//! Coupled pairs (see `coupling`) are claimed, arbitrated and released through
+//! their master only; the follower's owner, target and per-tick position are
+//! always derived from the master's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{SocketAddr, UdpSocket};
@@ -14,6 +18,7 @@ use tracing::{info, warn};
 
 use crate::arbiter::Arbiter;
 use crate::config::{FaceConfig, MotorChannel, MOTOR_COUNT};
+use crate::coupling::{self, ChannelCoupling, Coupling};
 use crate::library::{self, Library, LibrarySummary, Sequence};
 use crate::protocol::{goodbye, handshake, Source, UdpControlFrame};
 use crate::session_log::{
@@ -78,6 +83,7 @@ struct Tick {
 struct InnerState {
     frame_seq: u64,
     channels: Vec<MotorChannel>,
+    couplings: Vec<Coupling>,
     link: Option<Link>,
     arbiter: Arbiter,
     owners: Vec<Option<Source>>,
@@ -89,7 +95,7 @@ struct InnerState {
 }
 
 impl InnerState {
-    fn new(channels: Vec<MotorChannel>) -> Self {
+    fn new(channels: Vec<MotorChannel>, couplings: Vec<Coupling>) -> Self {
         let neutral_applied: Vec<f32> = channels.iter().map(|c| c.neutral_applied).collect();
         Self {
             frame_seq: 0,
@@ -97,6 +103,7 @@ impl InnerState {
             target_applied: neutral_applied.clone(),
             current_applied: neutral_applied,
             channels,
+            couplings,
             link: None,
             arbiter: Arbiter::new(),
             owners: vec![None; MOTOR_COUNT],
@@ -105,22 +112,63 @@ impl InnerState {
         }
     }
 
-    /// Recomputes targets from the arbiter. Unclaimed motors keep their target.
+    fn follower_coupling(&self, motor_id: usize) -> Option<&Coupling> {
+        self.couplings.iter().find(|c| c.follower == motor_id)
+    }
+
+    fn master_coupling(&self, motor_id: usize) -> Option<&Coupling> {
+        self.couplings.iter().find(|c| c.master == motor_id)
+    }
+
+    fn is_follower(&self, motor_id: usize) -> bool {
+        self.follower_coupling(motor_id).is_some()
+    }
+
+    /// Rejects target sets that break a coupling (see `coupling::check_targets`).
+    fn check_coupled_targets(&self, targets: &[Option<f32>]) -> Result<()> {
+        coupling::check_targets(&self.couplings, &self.channels, targets)
+    }
+
+    /// Recomputes targets from the arbiter. Unclaimed motors keep their target;
+    /// followers are never claimed and take their master's owner and target.
     fn resolve(&mut self) {
         for motor_id in 0..MOTOR_COUNT {
+            if self.is_follower(motor_id) {
+                continue;
+            }
             let winner = self.arbiter.winner(motor_id);
             self.owners[motor_id] = winner.map(|(source, _)| source);
             if let Some((_, logical)) = winner {
                 let channel = &self.channels[motor_id];
-                self.target_logical[motor_id] = channel.clamp_logical(logical);
-                self.target_applied[motor_id] = channel.logical_to_applied(logical);
+                let mut applied = channel.logical_to_applied(logical);
+                if let Some(coupling) = self.master_coupling(motor_id) {
+                    applied = coupling.clamp_master(applied);
+                }
+                self.target_applied[motor_id] = applied;
+                self.target_logical[motor_id] = channel.clamp_logical(applied - channel.offset);
             }
+        }
+        for coupling in &self.couplings {
+            let (master, follower) = (coupling.master, coupling.follower);
+            let applied = coupling.follower_applied(&self.channels, self.target_applied[master]);
+            self.owners[follower] = self.owners[master];
+            self.target_applied[follower] = applied;
+            self.target_logical[follower] = applied - self.channels[follower].offset;
         }
     }
 
     /// Overrides one motor until released; playback keeps driving the others.
+    /// A coupled master is clamped to the range its follower can match; a
+    /// follower cannot be commanded on its own.
     fn set_manual_target(&mut self, motor_id: usize, logical: f32) -> Result<()> {
         ensure!(motor_id < MOTOR_COUNT, "motor_id {motor_id} out of range");
+        if let Some(coupling) = self.follower_coupling(motor_id) {
+            let master = &self.channels[coupling.master].name;
+            anyhow::bail!(
+                "{} follows {master} and cannot be commanded on its own; move {master} instead",
+                self.channels[motor_id].name
+            );
+        }
         let started = !self.arbiter.is_claimed(Source::Manual, motor_id);
         if started {
             self.log_events(&[self.manual_event(motor_id, true)])?;
@@ -151,12 +199,14 @@ impl InnerState {
             "expected {MOTOR_COUNT} logical values, got {}",
             logical.len()
         );
+        let targets: Vec<Option<f32>> = logical.iter().copied().map(Some).collect();
+        self.check_coupled_targets(&targets)?;
         let mut events = Vec::new();
         if let Some(event) = self.playback_stop_event(StopReason::ManualInput) {
             events.push(event);
         }
         for motor_id in 0..logical.len() {
-            if !self.arbiter.is_claimed(Source::Manual, motor_id) {
+            if !self.is_follower(motor_id) && !self.arbiter.is_claimed(Source::Manual, motor_id) {
                 events.push(self.manual_event(motor_id, true));
             }
         }
@@ -165,17 +215,26 @@ impl InnerState {
 
         self.clear_playback();
         for (motor_id, &value) in logical.iter().enumerate() {
-            self.arbiter.claim(Source::Manual, motor_id, value);
+            if !self.is_follower(motor_id) {
+                self.arbiter.claim(Source::Manual, motor_id, value);
+            }
         }
         self.resolve();
         Ok(())
     }
 
-    /// Hands motors back to playback, or lets them hold if nothing else claims them.
+    /// Hands motors back to playback, or lets them hold if nothing else claims
+    /// them. Releasing either motor of a coupled pair releases the pair.
     fn release_manual(&mut self, motor_id: Option<usize>) -> Result<()> {
-        let released: Vec<usize> = match motor_id {
+        let motor_id = match motor_id {
             Some(id) => {
                 ensure!(id < MOTOR_COUNT, "motor_id {id} out of range");
+                Some(self.follower_coupling(id).map_or(id, |c| c.master))
+            }
+            None => None,
+        };
+        let released: Vec<usize> = match motor_id {
+            Some(id) => {
                 if self.arbiter.is_claimed(Source::Manual, id) {
                     vec![id]
                 } else {
@@ -215,9 +274,16 @@ impl InnerState {
         }
     }
 
-    fn set_algorithm_targets(&mut self, targets: [Option<f32>; MOTOR_COUNT]) {
+    /// Replaces the algorithm's claims. A coupled follower may be sent only
+    /// together with a master it matches; it is then derived, not claimed.
+    fn set_algorithm_targets(&mut self, mut targets: [Option<f32>; MOTOR_COUNT]) -> Result<()> {
+        self.check_coupled_targets(&targets)?;
+        for coupling in &self.couplings {
+            targets[coupling.follower] = None;
+        }
         self.arbiter.replace_all(Source::Algorithm, targets);
         self.resolve();
+        Ok(())
     }
 
     fn release_algorithm(&mut self, reason: AlgorithmReleaseReason) -> Result<()> {
@@ -250,6 +316,13 @@ impl InnerState {
             self.link.is_some(),
             "connect to the Pi before playing a sequence"
         );
+        // Keyframes are checked whole; between them only masters are
+        // interpolated, and followers are derived from them.
+        for (index, keyframe) in sequence.keyframe_targets().enumerate() {
+            let targets: Vec<Option<f32>> = keyframe.iter().copied().map(Some).collect();
+            self.check_coupled_targets(&targets)
+                .with_context(|| format!("sequence {:?} keyframe {index}", sequence.name))?;
+        }
         let released_manual: Vec<usize> = sequence
             .channels()
             .iter()
@@ -348,8 +421,10 @@ impl InnerState {
         }
 
         for &motor_id in &channels {
-            self.arbiter
-                .claim(Source::Playback, motor_id, targets[motor_id]);
+            if !self.is_follower(motor_id) {
+                self.arbiter
+                    .claim(Source::Playback, motor_id, targets[motor_id]);
+            }
         }
         self.resolve();
 
@@ -368,9 +443,20 @@ impl InnerState {
         let (endpoint, log) = (link.endpoint, Arc::clone(&link.log));
 
         self.advance_playback(at)?;
-        for (current, target) in self.current_applied.iter_mut().zip(&self.target_applied) {
-            *current = step_towards(*current, *target);
+        let next = self.next_applied();
+        // A frame that breaks a coupling is never sent; the Pi watchdog
+        // releases the servos if this keeps failing.
+        for coupling in &self.couplings {
+            coupling
+                .check_frame(
+                    &self.channels,
+                    &self.current_applied,
+                    &next,
+                    MAX_STEP_PER_TICK_DEG,
+                )
+                .context("refusing to send frame")?;
         }
+        self.current_applied = next;
         self.frame_seq += 1;
         let frame = UdpControlFrame::new(self.frame_seq, self.current_applied.clone(), now)?;
         self.last_frame = Some(frame.clone());
@@ -384,6 +470,29 @@ impl InnerState {
                 owners: self.owners.clone(),
             },
         }))
+    }
+
+    /// Applied angles for the next frame. Independent motors step towards
+    /// their target; a coupled pair steps its master as far as both rate
+    /// limits allow and places the follower exactly where the master implies.
+    fn next_applied(&self) -> Vec<f32> {
+        let mut next: Vec<f32> = self
+            .current_applied
+            .iter()
+            .zip(&self.target_applied)
+            .map(|(&current, &target)| step_towards(current, target))
+            .collect();
+        for coupling in &self.couplings {
+            let master = coupling.master_step(
+                &self.channels,
+                self.current_applied[coupling.master],
+                self.target_applied[coupling.master],
+                MAX_STEP_PER_TICK_DEG,
+            );
+            next[coupling.master] = master;
+            next[coupling.follower] = coupling.follower_applied(&self.channels, master);
+        }
+        next
     }
 
     fn runtime_state(&self) -> RuntimeState {
@@ -439,7 +548,10 @@ pub struct ControlService {
 impl ControlService {
     pub fn new(config: FaceConfig, library_dir: PathBuf, log_root: PathBuf) -> Result<Self> {
         let socket = Arc::new(UdpSocket::bind("0.0.0.0:0").context("failed to bind UDP socket")?);
-        let state = Arc::new(Mutex::new(InnerState::new(config.channels.clone())));
+        let state = Arc::new(Mutex::new(InnerState::new(
+            config.channels.clone(),
+            config.couplings.clone(),
+        )));
 
         let loop_state = Arc::clone(&state);
         let loop_socket = Arc::clone(&socket);
@@ -518,6 +630,14 @@ impl ControlService {
 
     pub fn channels(&self) -> Vec<MotorChannel> {
         self.config.channels.clone()
+    }
+
+    /// How `motor_id` takes part in an active coupling, if it does.
+    pub fn coupling_of(&self, motor_id: usize) -> Option<ChannelCoupling> {
+        self.config
+            .couplings
+            .iter()
+            .find_map(|coupling| coupling.describe(&self.config.channels, motor_id))
     }
 
     /// SHA-256 of the exact `face.toml` bytes loaded by this service.
@@ -604,7 +724,7 @@ impl ControlService {
         }
 
         let mut state = self.lock();
-        state.set_algorithm_targets(targets);
+        state.set_algorithm_targets(targets)?;
         Ok(state.runtime_state())
     }
 
@@ -735,9 +855,17 @@ mod tests {
 
     /// State linked to a log session in a temp dir; keep the dir alive.
     fn connected_state() -> (InnerState, tempfile::TempDir) {
+        connected_with(channels(), Vec::new())
+    }
+
+    fn connected_with(
+        channels: Vec<MotorChannel>,
+        couplings: Vec<Coupling>,
+    ) -> (InnerState, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let config = FaceConfig {
-            channels: channels(),
+            channels,
+            couplings,
             sha256: "0".repeat(64),
             text: String::new(),
         };
@@ -749,7 +877,7 @@ mod tests {
             Instant::now(),
         )
         .unwrap();
-        let mut state = InnerState::new(config.channels);
+        let mut state = InnerState::new(config.channels, config.couplings);
         state.link = Some(Link {
             endpoint: "127.0.0.1:6000".parse().unwrap(),
             log: Arc::new(Mutex::new(log)),
@@ -812,7 +940,7 @@ mod tests {
 
     #[test]
     fn tick_is_idle_while_disconnected() {
-        let mut state = InnerState::new(channels());
+        let mut state = InnerState::new(channels(), Vec::new());
         state.set_manual_target(0, 115.0).unwrap();
         let tick = state.tick(SystemTime::now(), Instant::now()).unwrap();
         assert!(tick.is_none());
@@ -839,14 +967,14 @@ mod tests {
 
     #[test]
     fn manual_target_rejects_unknown_motor() {
-        let mut state = InnerState::new(channels());
+        let mut state = InnerState::new(channels(), Vec::new());
         assert!(state.set_manual_target(MOTOR_COUNT, 90.0).is_err());
         assert!(state.release_manual(Some(MOTOR_COUNT)).is_err());
     }
 
     #[test]
     fn playback_requires_connection() {
-        let mut state = InnerState::new(channels());
+        let mut state = InnerState::new(channels(), Vec::new());
         let result = state.start_playback(raise_sequence(), Instant::now());
         assert!(result.is_err());
     }
@@ -959,7 +1087,7 @@ mod tests {
 
     #[test]
     fn released_motors_hold_their_last_target() {
-        let mut state = InnerState::new(channels());
+        let mut state = InnerState::new(channels(), Vec::new());
         state.set_manual_target(0, 70.0).unwrap();
         state.release_manual(None).unwrap();
         assert_eq!(state.owners[0], None);
@@ -971,7 +1099,7 @@ mod tests {
         let (mut state, _dir) = connected_state();
         let mut algorithm = [None; MOTOR_COUNT];
         algorithm[0] = Some(110.0);
-        state.set_algorithm_targets(algorithm);
+        state.set_algorithm_targets(algorithm).unwrap();
 
         let start = Instant::now();
         state.start_playback(raise_sequence(), start).unwrap();
@@ -997,6 +1125,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = FaceConfig {
             channels: channels(),
+            couplings: Vec::new(),
             sha256: "0".repeat(64),
             text: String::new(),
         };
@@ -1034,7 +1163,7 @@ mod tests {
             .unwrap();
         let mut targets = [None; MOTOR_COUNT];
         targets[0] = Some(100.0);
-        state.set_algorithm_targets(targets);
+        state.set_algorithm_targets(targets).unwrap();
         state
             .release_algorithm(AlgorithmReleaseReason::TimedOut)
             .unwrap();
@@ -1045,5 +1174,348 @@ mod tests {
         assert_eq!(values[0]["clientId"], "model-a");
         assert_eq!(values[1]["event"], "algorithmReleased");
         assert_eq!(values[1]["reason"], "timedOut");
+    }
+
+    mod coupled {
+        use super::*;
+        use crate::coupling::tests::servo;
+        use crate::coupling::CouplingMode;
+
+        /// Jaw geometry and couplings as in config/face.toml (offsets are 0).
+        fn jaw_channels() -> Vec<MotorChannel> {
+            let mut channels = channels();
+            channels[25] = servo(25, 150.0, 220.0, 205.0);
+            channels[26] = servo(26, 120.0, 270.0, 270.0);
+            channels[27] = servo(27, 90.0, 240.0, 150.0);
+            channels[32] = servo(32, 160.0, 200.0, 193.0);
+            channels
+        }
+
+        fn jaw_couplings(channels: &[MotorChannel]) -> Vec<Coupling> {
+            vec![
+                Coupling::new(channels, 26, 27, CouplingMode::MirrorNormalized),
+                Coupling::new(channels, 25, 32, CouplingMode::MirrorDegrees),
+            ]
+        }
+
+        fn jaw_state() -> (InnerState, tempfile::TempDir) {
+            let channels = jaw_channels();
+            let couplings = jaw_couplings(&channels);
+            connected_with(channels, couplings)
+        }
+
+        fn targets(values: &[(usize, f32)]) -> [Option<f32>; MOTOR_COUNT] {
+            let mut targets = [None; MOTOR_COUNT];
+            for &(id, value) in values {
+                targets[id] = Some(value);
+            }
+            targets
+        }
+
+        fn frame(state: &mut InnerState) -> Vec<f32> {
+            let tick = state.tick(SystemTime::now(), Instant::now()).unwrap();
+            tick.unwrap().record.frame.angles
+        }
+
+        fn close(actual: f32, expected: f32) -> bool {
+            (actual - expected).abs() < 1e-3
+        }
+
+        /// 27 for a given 26: 26 only moves down from 270 over 150 deg, and 27
+        /// mirrors that upwards from 150 over its 90 deg span.
+        fn expected_27(angle_26: f32) -> f32 {
+            150.0 + (270.0 - angle_26) / 150.0 * 90.0
+        }
+
+        #[test]
+        fn lower_jaw_pair_holds_its_relation_on_every_frame() {
+            // Regression: from 270/150 to the legal end point 255/159 the
+            // pair used to step independently, giving 268/152 on the first
+            // frame; the coupling demands 268/151.2.
+            let (mut state, _dir) = jaw_state();
+            state
+                .set_algorithm_targets(targets(&[(26, 255.0), (27, 159.0)]))
+                .unwrap();
+            let first = frame(&mut state);
+            assert!(
+                close(first[26], 268.0) && close(first[27], 151.2),
+                "{first:?}"
+            );
+            for k in 2..=8 {
+                let angles = frame(&mut state);
+                let expected = (270.0 - 2.0 * k as f32).max(255.0);
+                assert!(close(angles[26], expected), "frame {k}: {}", angles[26]);
+                assert!(
+                    close(angles[27], expected_27(expected)),
+                    "frame {k}: {}",
+                    angles[27]
+                );
+            }
+            let settled = frame(&mut state);
+            assert_eq!((settled[26], settled[27]), (255.0, 159.0));
+            assert_eq!(state.owners[26], Some(Source::Algorithm));
+            assert_eq!(state.owners[27], Some(Source::Algorithm));
+        }
+
+        #[test]
+        fn upper_jaw_pair_mirrors_degrees_within_the_narrowed_range() {
+            let (mut state, _dir) = jaw_state();
+            // 32 can rise only 7 deg (193 -> 200), so 25 stops at 205 - 7.
+            state.set_manual_target(25, 150.0).unwrap();
+            assert_eq!(
+                (state.target_applied[25], state.target_applied[32]),
+                (198.0, 200.0)
+            );
+            assert_eq!(state.target_logical[25], 198.0);
+
+            state.set_manual_target(25, 220.0).unwrap();
+            let mut previous = state.current_applied.clone();
+            for _ in 0..30 {
+                let angles = frame(&mut state);
+                assert!(
+                    close(angles[32], 193.0 - (angles[25] - 205.0)),
+                    "{angles:?}"
+                );
+                for id in [25, 32] {
+                    assert!((angles[id] - previous[id]).abs() <= 2.0 + 1e-3);
+                }
+                previous = angles;
+            }
+            assert_eq!((previous[25], previous[32]), (220.0, 178.0));
+        }
+
+        #[test]
+        fn a_faster_follower_slows_the_pair_instead_of_breaking_the_relation() {
+            // The follower covers 60 deg while the master covers 20, so the
+            // master may only move 2/3 deg per tick.
+            let mut channels = channels();
+            channels[0] = servo(0, 80.0, 100.0, 100.0);
+            channels[1] = servo(1, 100.0, 160.0, 100.0);
+            let couplings = vec![Coupling::new(
+                &channels,
+                0,
+                1,
+                CouplingMode::MirrorNormalized,
+            )];
+            let (mut state, _dir) = connected_with(channels, couplings);
+            state.set_manual_target(0, 80.0).unwrap();
+
+            let mut previous = state.current_applied.clone();
+            let mut ticks = 0;
+            while previous[0] != 80.0 {
+                let angles = frame(&mut state);
+                assert!(
+                    close(angles[1], 100.0 + (100.0 - angles[0]) * 3.0),
+                    "{angles:?}"
+                );
+                assert!((angles[1] - previous[1]).abs() <= 2.0 + 1e-3);
+                assert!((angles[0] - previous[0]).abs() <= 2.0 / 3.0 + 1e-3);
+                previous = angles;
+                ticks += 1;
+                assert!(ticks <= 31, "pair stalled at {previous:?}");
+            }
+            assert!(close(previous[1], 160.0));
+            assert!(
+                ticks >= 30,
+                "follower exceeded 2 deg per tick: {ticks} ticks"
+            );
+        }
+
+        #[test]
+        fn the_pair_is_owned_preempted_and_released_as_one() {
+            let (mut state, _dir) = jaw_state();
+            state
+                .set_algorithm_targets(targets(&[(26, 240.0), (27, 168.0)]))
+                .unwrap();
+            assert_eq!(state.owners[27], Some(Source::Algorithm));
+
+            state.set_manual_target(26, 200.0).unwrap();
+            assert_eq!(
+                (state.owners[26], state.owners[27]),
+                (Some(Source::Manual), Some(Source::Manual))
+            );
+            assert!(close(state.target_applied[27], expected_27(200.0)));
+
+            // Releasing through the follower releases the pair back to the algorithm.
+            state.release_manual(Some(27)).unwrap();
+            assert_eq!(
+                (state.owners[26], state.owners[27]),
+                (Some(Source::Algorithm), Some(Source::Algorithm))
+            );
+            assert!(close(state.target_applied[27], 168.0));
+
+            // An algorithm timeout releases both; they hold their last targets.
+            state
+                .release_algorithm(AlgorithmReleaseReason::TimedOut)
+                .unwrap();
+            assert_eq!((state.owners[26], state.owners[27]), (None, None));
+            assert_eq!(
+                (state.target_applied[26], state.target_applied[27]),
+                (240.0, 168.0)
+            );
+        }
+
+        #[test]
+        fn manual_drag_during_playback_takes_the_pair_from_the_sequence() {
+            let (mut state, _dir) = jaw_state();
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("poses.toml"),
+                "[poses.open]\nmotor_26 = 240.0\nmotor_27 = 168.0\n",
+            )
+            .unwrap();
+            std::fs::write(
+                dir.path().join("sequences.toml"),
+                "[[sequences]]\nname = \"open\"\n\
+                 keyframes = [{ at = 0, pose = \"neutral\" }, { at = 1, pose = \"open\" }]\n",
+            )
+            .unwrap();
+            let sequence = Library::load(dir.path(), &state.channels)
+                .unwrap()
+                .sequence("open")
+                .unwrap();
+            let start = Instant::now();
+            state.start_playback(sequence, start).unwrap();
+
+            let record = tick_at(&mut state, start, 0.5);
+            assert_eq!(
+                record.owners[26..28],
+                [Some(Source::Playback), Some(Source::Playback)]
+            );
+            assert!(close(record.target_logical[26], 255.0));
+            assert!(close(record.target_logical[27], expected_27(255.0)));
+
+            state.set_manual_target(26, 230.0).unwrap();
+            let record = tick_at(&mut state, start, 0.6);
+            assert_eq!(
+                record.owners[26..28],
+                [Some(Source::Manual), Some(Source::Manual)]
+            );
+            assert!(close(record.target_logical[27], expected_27(230.0)));
+            assert!(state
+                .playback
+                .as_ref()
+                .unwrap()
+                .manual_overrides
+                .contains(&26));
+        }
+
+        #[test]
+        fn a_follower_cannot_be_commanded_alone() {
+            let (mut state, _dir) = jaw_state();
+            let error = state.set_manual_target(27, 160.0).unwrap_err().to_string();
+            assert!(
+                error.contains("motor_27") && error.contains("motor_26"),
+                "{error}"
+            );
+            assert_eq!((state.owners[27], state.target_applied[27]), (None, 150.0));
+
+            assert!(state
+                .set_algorithm_targets(targets(&[(27, 159.0)]))
+                .is_err());
+            assert_eq!(state.owners[27], None);
+        }
+
+        #[test]
+        fn contradictory_snapshots_are_rejected_whole() {
+            let (mut state, _dir) = jaw_state();
+            state.set_algorithm_targets(targets(&[(0, 100.0)])).unwrap();
+
+            for snapshot in [
+                targets(&[(0, 70.0), (26, 255.0), (27, 152.0)]),
+                targets(&[(0, 70.0), (26, 255.0), (27, 159.05)]),
+                // 25 below the 198 deg its follower can match.
+                targets(&[(0, 70.0), (25, 150.0)]),
+            ] {
+                assert!(state.set_algorithm_targets(snapshot).is_err());
+                assert_eq!(
+                    state.target_logical[0], 100.0,
+                    "rejected snapshot must not apply"
+                );
+                assert_eq!(state.target_applied[26], 270.0);
+            }
+
+            // Within the 0.01 deg tolerance, or with the follower left out, it applies.
+            state
+                .set_algorithm_targets(targets(&[(26, 255.0), (27, 159.005)]))
+                .unwrap();
+            assert_eq!(state.target_applied[27], 159.0);
+            state
+                .set_algorithm_targets(targets(&[(25, 210.0)]))
+                .unwrap();
+            assert_eq!(state.target_applied[32], 188.0);
+        }
+
+        #[test]
+        fn poses_and_sequences_must_respect_couplings() {
+            let (mut state, _dir) = jaw_state();
+            let mut pose: Vec<f32> = state.channels.iter().map(|c| c.neutral_logical).collect();
+            pose[26] = 240.0;
+            assert!(
+                state.set_manual_targets(&pose).is_err(),
+                "27 left at neutral"
+            );
+            pose[27] = 168.0;
+            state.set_manual_targets(&pose).unwrap();
+            assert_eq!(state.owners[27], Some(Source::Manual));
+
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("poses.toml"),
+                "[poses.bad]\nmotor_26 = 240.0\n",
+            )
+            .unwrap();
+            std::fs::write(
+                dir.path().join("sequences.toml"),
+                "[[sequences]]\nname = \"bad\"\n\
+                 keyframes = [{ at = 0, pose = \"neutral\" }, { at = 1, pose = \"bad\" }]\n",
+            )
+            .unwrap();
+            let sequence = Library::load(dir.path(), &state.channels)
+                .unwrap()
+                .sequence("bad")
+                .unwrap();
+            let error = state.start_playback(sequence, Instant::now()).unwrap_err();
+            assert!(format!("{error:#}").contains("keyframe 1"), "{error:#}");
+            assert!(state.playback.is_none());
+        }
+
+        #[test]
+        fn a_disabled_motor_leaves_its_partner_independent() {
+            // Couplings are only built when both motors are enabled (see
+            // config::parse_couplings), so a disabled follower or master
+            // leaves the other one on its own limits.
+            let mut channels = jaw_channels();
+            channels[32].enabled = false;
+            channels[26].enabled = false;
+            let couplings = Vec::new();
+            let (mut state, _dir) = connected_with(channels, couplings);
+
+            state.set_manual_target(25, 150.0).unwrap();
+            assert_eq!(state.target_applied[25], 150.0, "no longer narrowed to 198");
+            assert_eq!((state.owners[32], state.target_applied[32]), (None, 193.0));
+
+            state.set_manual_target(27, 200.0).unwrap();
+            assert_eq!(state.target_applied[27], 200.0);
+            assert_eq!(
+                state.target_applied[26], 270.0,
+                "disabled master holds neutral"
+            );
+        }
+
+        #[test]
+        fn a_frame_that_breaks_a_coupling_is_not_sent() {
+            let (mut state, _dir) = jaw_state();
+            state.current_applied[27] = 160.0;
+            let Err(error) = state.tick(SystemTime::now(), Instant::now()) else {
+                panic!("a broken pair must not produce a frame");
+            };
+            assert!(
+                format!("{error:#}").contains("refusing to send frame"),
+                "{error:#}"
+            );
+            assert_eq!(state.frame_seq, 0);
+            assert!(state.last_frame.is_none());
+        }
     }
 }

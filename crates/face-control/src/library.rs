@@ -96,6 +96,11 @@ impl Sequence {
         self.cycle_s() * self.repeat as f32
     }
 
+    /// Logical targets of every keyframe, in order.
+    pub fn keyframe_targets(&self) -> impl Iterator<Item = &[f32]> {
+        self.keyframes.iter().map(|(_, targets)| targets.as_slice())
+    }
+
     /// Logical targets of the last keyframe, held once playback finishes.
     pub fn final_targets(&self) -> &[f32] {
         &self.keyframes.last().expect("validated non-empty").1

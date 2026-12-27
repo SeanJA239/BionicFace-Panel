@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use face_control::{
-    ControlService, LibrarySummary, MotorChannel, RuntimeState, TransportStatus, UdpControlFrame,
+    ChannelCoupling, ControlService, LibrarySummary, MotorChannel, RuntimeState, TransportStatus,
+    UdpControlFrame,
 };
 use face_control_server::{AlgorithmClientStatus, ServerConfig, ServerHandle};
 use serde::Serialize;
@@ -218,9 +219,31 @@ fn get_transport_status(service: Service<'_>) -> TransportStatus {
     service.transport_status()
 }
 
+/// A channel as the panel sees it: the shared calibration plus its coupling.
+/// Kept out of `MotorChannel` so the algorithm protocol's welcome is unchanged.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PanelChannel {
+    #[serde(flatten)]
+    channel: MotorChannel,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coupling: Option<ChannelCoupling>,
+}
+
+fn panel_channels(service: &ControlService) -> Vec<PanelChannel> {
+    service
+        .channels()
+        .into_iter()
+        .map(|channel| PanelChannel {
+            coupling: service.coupling_of(channel.id),
+            channel,
+        })
+        .collect()
+}
+
 #[tauri::command]
-fn get_motor_channels(service: Service<'_>) -> Vec<MotorChannel> {
-    service.channels()
+fn get_motor_channels(service: Service<'_>) -> Vec<PanelChannel> {
+    panel_channels(&service)
 }
 
 #[tauri::command]

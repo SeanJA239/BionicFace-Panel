@@ -179,6 +179,8 @@ export function ControlPanel({
           <dd>{runtime.endpoint ?? "未设置"}</dd>
           <dt>会话日志</dt>
           <dd title={runtime.session?.dir}>{runtime.session?.id ?? "无"}</dd>
+          <dt>停发原因</dt>
+          <dd>{runtime.frameError ?? "无"}</dd>
         </dl>
         <pre>{lastFrame ? JSON.stringify(lastFrame, null, 2) : "还没有发送过帧。"}</pre>
       </details>

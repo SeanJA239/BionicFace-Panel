@@ -60,6 +60,8 @@ export type RuntimeState = {
   targetLogical: number[];
   targetApplied: number[];
   currentApplied: number[];
+  /** Why the host stopped sending frames; absent while frames flow. */
+  frameError?: string;
 };
 
 export type UdpControlFrame = {

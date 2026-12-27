@@ -45,6 +45,18 @@ export function FaceStage({
 
   return (
     <section className="stage" aria-label="数字脸">
+      {runtime.frameError ? (
+        <div className="frame-alert" role="alert">
+          <strong>控制已暂停：程序没有把最新动作发给树莓派</strong>
+          <p>
+            程序发现下一步动作不安全，所以停止发送。大约半秒后，树莓派会自动让舵机断电放松，这是保护措施，不是硬件坏了。
+          </p>
+          <p>
+            请点左下角“断开”，再重新“连接”。如果又出现这条提示，请把“控制”页底部“诊断”里的内容和下面这行原因一起发给维护者。
+          </p>
+          <code>{runtime.frameError}</code>
+        </div>
+      ) : null}
       <div className="stage-bar">
         <small className={connected ? "muted" : "stage-offline"}>
           {notes.join(" · ") || "已连接：脸上显示的是正在发给舵机的角度"}

@@ -41,6 +41,11 @@ pub struct RuntimeState {
     pub target_logical: Vec<f32>,
     pub target_applied: Vec<f32>,
     pub current_applied: Vec<f32>,
+    /// Why the last tick refused to send a frame; cleared by the next frame
+    /// sent or by disconnecting. While set, no frames reach the Pi and its
+    /// watchdog releases the servos.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,6 +97,7 @@ struct InnerState {
     target_applied: Vec<f32>,
     current_applied: Vec<f32>,
     last_frame: Option<UdpControlFrame>,
+    frame_error: Option<String>,
 }
 
 impl InnerState {
@@ -109,6 +115,7 @@ impl InnerState {
             owners: vec![None; MOTOR_COUNT],
             playback: None,
             last_frame: None,
+            frame_error: None,
         }
     }
 
@@ -398,6 +405,7 @@ impl InnerState {
         events.push(Event::Disconnected);
         self.log_events(&events)?;
         self.clear_playback();
+        self.frame_error = None;
         Ok(self.link.take().map(|link| link.endpoint))
     }
 
@@ -446,16 +454,20 @@ impl InnerState {
         let next = self.next_applied();
         // A frame that breaks a coupling is never sent; the Pi watchdog
         // releases the servos if this keeps failing.
-        for coupling in &self.couplings {
-            coupling
-                .check_frame(
-                    &self.channels,
-                    &self.current_applied,
-                    &next,
-                    MAX_STEP_PER_TICK_DEG,
-                )
-                .context("refusing to send frame")?;
+        let checked = self.couplings.iter().try_for_each(|coupling| {
+            coupling.check_frame(
+                &self.channels,
+                &self.current_applied,
+                &next,
+                MAX_STEP_PER_TICK_DEG,
+            )
+        });
+        if let Err(error) = checked {
+            let error = error.context("refusing to send frame");
+            self.frame_error = Some(format!("{error:#}"));
+            return Err(error);
         }
+        self.frame_error = None;
         self.current_applied = next;
         self.frame_seq += 1;
         let frame = UdpControlFrame::new(self.frame_seq, self.current_applied.clone(), now)?;
@@ -521,6 +533,7 @@ impl InnerState {
             target_logical: self.target_logical.clone(),
             target_applied: self.target_applied.clone(),
             current_applied: self.current_applied.clone(),
+            frame_error: self.frame_error.clone(),
         }
     }
 
@@ -1516,6 +1529,38 @@ mod tests {
             );
             assert_eq!(state.frame_seq, 0);
             assert!(state.last_frame.is_none());
+
+            // The panel sees why frames stopped, naming the broken pair.
+            let reason = state
+                .runtime_state()
+                .frame_error
+                .expect("refusal is reported");
+            assert!(reason.contains("refusing to send frame"), "{reason}");
+            // 27 sits 10 deg off its derived 150, so restoring it would
+            // exceed the 2 deg step limit.
+            assert!(
+                reason.contains("motor_27 would move 10.000 deg"),
+                "{reason}"
+            );
+            let json = serde_json::to_value(state.runtime_state()).unwrap();
+            assert_eq!(json["frameError"], reason.as_str());
+
+            // The next frame that passes clears it.
+            state.current_applied[27] = 150.0;
+            frame(&mut state);
+            assert_eq!(state.runtime_state().frame_error, None);
+            let json = serde_json::to_value(state.runtime_state()).unwrap();
+            assert!(json.get("frameError").is_none());
+        }
+
+        #[test]
+        fn disconnecting_clears_a_frame_refusal() {
+            let (mut state, _dir) = jaw_state();
+            state.current_applied[27] = 160.0;
+            assert!(state.tick(SystemTime::now(), Instant::now()).is_err());
+            assert!(state.frame_error.is_some());
+            state.close_link().unwrap();
+            assert_eq!(state.runtime_state().frame_error, None);
         }
     }
 }

@@ -820,3 +820,31 @@ input.note {
     monospace;
   resize: vertical;
 }
+
+/* Frame refusal: shown above the face on every page. */
+
+.frame-alert {
+  margin: 0.75rem 1rem 0;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--alert);
+  border-radius: 0.75rem;
+  background: light-dark(#fdecea, #3a1f1d);
+  color: var(--text);
+  font-size: 0.8125rem;
+}
+
+.frame-alert strong {
+  display: block;
+  margin-bottom: 0.25rem;
+  color: var(--alert);
+  font-size: 0.9375rem;
+}
+
+.frame-alert p {
+  margin: 0 0 0.35rem;
+}
+
+.frame-alert code {
+  display: block;
+  overflow-wrap: anywhere;
+}
